@@ -1802,8 +1802,6 @@ class ProvenanceQuantumGraphReader(BaseQuantumGraphReader):
     ) -> None:
         node: ProvenanceDatasetModel | ProvenanceQuantumModel | None
         if nodes is None:
-            self.address_reader.read_all()
-            nodes = self.address_reader.rows.keys()
             for node in MultiblockReader.read_all_models_in_zip(
                 self.zf,
                 mb_name,
