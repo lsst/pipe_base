@@ -73,6 +73,7 @@ from lsst.pipe.base.quantum_graph import (
     PredictedQuantumInfo,
     ProvenanceDatasetInfo,
     ProvenanceQuantumGraph,
+    ProvenanceQuantumGraphReader,
     ProvenanceQuantumInfo,
     ProvenanceQuantumReport,
     ProvenanceReport,
@@ -364,6 +365,7 @@ class AggregatorTestCase(unittest.TestCase):
                 pred.datasets_by_type[dataset_type_name], prov.datasets_by_type[dataset_type_name]
             )
         self.assertEqual(prov.init_quanta.keys(), pred.quanta_by_task.keys())
+        self.check_fetch_all_datasets(prov, butler)
         for quantum_id in pred:
             # Check consistency between the predicted and provenance quantum
             # node attributes.
@@ -626,6 +628,27 @@ class AggregatorTestCase(unittest.TestCase):
                 ),
             )
         return exists
+
+    def check_fetch_all_datasets(self, prov: ProvenanceQuantumGraph, butler: Butler) -> None:
+        """Check that `ProvenanceQuantumGraphReader.fetch_all_datasets` returns
+        one model for each dataset in the graph.
+
+        Parameters
+        ----------
+        prov : `lsst.pipe.base.quantum_graph.ProvenanceQuantumGraph`
+            Provenance quantum graph, fully read via the butler.
+        butler : `lsst.daf.butler.Butler`
+            Client for the data repository.
+        """
+        expected_ids = {
+            dataset_id
+            for datasets_for_type in prov.datasets_by_type.values()
+            for dataset_id in datasets_for_type.values()
+        }
+        with ProvenanceQuantumGraphReader.open(butler.getURI("run_provenance")) as reader:
+            fetched_ids = [model.dataset_id for model in reader.fetch_all_datasets()]
+        self.assertEqual(len(fetched_ids), len(expected_ids))
+        self.assertEqual(set(fetched_ids), expected_ids)
 
     def check_metadata(
         self, quantum_id: uuid.UUID, prov: ProvenanceQuantumGraph, butler: Butler, expect_ingested: bool
