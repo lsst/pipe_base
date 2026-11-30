@@ -730,7 +730,7 @@ class MultiblockReader:
         """
         with zf.open(f"{name}.mb", mode="r") as zf_stream:
             # The standard library typing of IO[bytes] tiers isn't consistent.
-            buffered_stream = BufferedReader(zf_stream)  # type: ignore[type-var]
+            buffered_stream = BufferedReader(zf_stream, buffer_size=page_size)  # type: ignore[type-var]
             size_data = buffered_stream.read(int_size)
             while size_data:
                 internal_size = int.from_bytes(size_data)
