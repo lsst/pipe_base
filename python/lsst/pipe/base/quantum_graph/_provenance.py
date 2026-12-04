@@ -1793,6 +1793,16 @@ class ProvenanceQuantumGraphReader(BaseQuantumGraphReader):
         """
         self._read_nodes(quanta, QUANTUM_ADDRESS_INDEX, QUANTUM_MB_NAME, ProvenanceQuantumModel)
 
+    def _read_all_models[T: pydantic.BaseModel](self, mb_name: str, model_type: type[T]) -> Iterator[T]:
+        return MultiblockReader.read_all_models_in_zip(
+            self.zf,
+            mb_name,
+            model_type,
+            self.decompressor,
+            int_size=self.header.int_size,
+            page_size=self.page_size,
+        )
+
     def _read_nodes(
         self,
         nodes: Iterable[uuid.UUID] | None,
@@ -1802,16 +1812,7 @@ class ProvenanceQuantumGraphReader(BaseQuantumGraphReader):
     ) -> None:
         node: ProvenanceDatasetModel | ProvenanceQuantumModel | None
         if nodes is None:
-            self.address_reader.read_all()
-            nodes = self.address_reader.rows.keys()
-            for node in MultiblockReader.read_all_models_in_zip(
-                self.zf,
-                mb_name,
-                model_type,
-                self.decompressor,
-                int_size=self.header.int_size,
-                page_size=self.page_size,
-            ):
+            for node in self._read_all_models(mb_name, model_type):
                 if "pipeline_node" in self.graph._bipartite_xgraph.nodes.get(node.node_id, {}):
                     # Use the old node to reduce memory usage (since it might
                     # also have other outstanding reference holders).
@@ -1830,6 +1831,21 @@ class ProvenanceQuantumGraphReader(BaseQuantumGraphReader):
                     )
                     if node is not None:
                         node._add_to_graph(self.graph)
+
+    def fetch_all_datasets(self) -> Iterator[ProvenanceDatasetModel]:
+        """Fetch all of the dataset information in the provenance file.
+
+        Returns
+        -------
+        datasets : `~collections.abc.Iterator` [ `ProvenanceDatasetModel` ]
+            Iterator over dataset information instances.
+
+        Notes
+        -----
+        Dataset information is read incrementally, and not added to the graph.
+        Use ``read_datasets`` instead to populate the graph.
+        """
+        return self._read_all_models(DATASET_MB_NAME, ProvenanceDatasetModel)
 
     def fetch_logs(self, nodes: Iterable[uuid.UUID]) -> dict[uuid.UUID, list[ButlerLogRecords | None]]:
         """Fetch log datasets.
