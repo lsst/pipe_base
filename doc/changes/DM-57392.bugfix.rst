@@ -1,0 +1,1 @@
+Fetching any dataset stored in a remote provenance graph now uses partial reads even when the Butler cache is enabled.

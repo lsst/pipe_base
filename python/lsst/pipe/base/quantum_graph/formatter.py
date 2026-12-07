@@ -86,6 +86,12 @@ class ProvenanceFormatter(FormatterV2):
     default_extension: ClassVar[str] = ".qg"
     can_read_from_uri: ClassVar[bool] = True
 
+    def is_partial_read(self, component: str | None = None) -> bool:
+        # Every read is a partial read. Provenance is special and does not
+        # have a mechanism for a butler.get to read the entire contents
+        # of the provenance file as a single Python object.
+        return True
+
     def read_from_uri(self, uri: ResourcePath, component: str | None = None, expected_size: int = -1) -> Any:
         match self._dataset_ref.datasetType.storageClass_name:
             case "TaskMetadata" | "PropertySet":

@@ -49,6 +49,7 @@ from click.testing import CliRunner, Result
 
 import lsst.utils.tests
 from lsst.daf.butler import Butler, ButlerLogRecords, QuantumBackedButler
+from lsst.daf.butler.datastore.cache_manager import DatastoreCacheManager
 from lsst.pex.config import Config
 from lsst.pipe.base import (
     AlgorithmError,
@@ -88,6 +89,7 @@ from lsst.pipe.base.tests.mocks import (
     DynamicTestPipelineTaskConfig,
 )
 from lsst.pipe.base.tests.util import patch_deterministic_uuid4
+from lsst.resources import ResourcePath
 from lsst.utils.packages import Packages
 
 
@@ -700,9 +702,15 @@ class AggregatorTestCase(unittest.TestCase):
         self.assertFalse(original_path.exists())
 
     def check_configs(self, butler: Butler, prov: ProvenanceQuantumGraph) -> None:
-        for task_node in prov.pipeline_graph.tasks.values():
-            config = butler.get(task_node.init.config_output.dataset_type_name)
-            self.assertIsInstance(config, Config)
+        # A config is a standalone dataset backed by the shared .qg. Even
+        # when eligible for caching, getting it should skip localization.
+        with (
+            unittest.mock.patch.object(DatastoreCacheManager, "should_be_cached", return_value=True),
+            unittest.mock.patch.object(ResourcePath, "as_local", side_effect=AssertionError("localized .qg")),
+        ):
+            for task_node in prov.pipeline_graph.tasks.values():
+                config = butler.get(task_node.init.config_output.dataset_type_name)
+                self.assertIsInstance(config, Config)
 
     def check_packages(self, butler: Butler) -> None:
         """Check fetching package versions from the provenance graph.
