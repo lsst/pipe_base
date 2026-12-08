@@ -30,7 +30,8 @@ from __future__ import annotations
 __all__ = ["CachingLimitedButler"]
 
 import logging
-from collections.abc import Iterable, Set
+from collections import OrderedDict
+from collections.abc import Iterable, Mapping, Set
 from typing import Any
 
 from lsst.daf.butler import (
@@ -52,8 +53,11 @@ _LOG = logging.getLogger(__name__)
 class CachingLimitedButler(LimitedButler):
     """A `LimitedButler` that caches datasets.
 
-    A `CachingLimitedButler` caches on both `.put()` and `.get()`, and holds a
-    single instance of the most recently used dataset type for that put/get.
+    A `CachingLimitedButler` caches on both `.put()` and `.get()`. For each
+    dataset type it holds the most recently used dataset, or with
+    ``cache_sizes`` several, e.g. a calibration for each of a number of
+    detectors and filters. A cached dataset is only returned for a reference
+    with the same dataset ID.
 
     The dataset types which will be cached on put/get are controlled via the
     `cache_on_put` and `cache_on_get` attributes, respectively.
@@ -74,6 +78,9 @@ class CachingLimitedButler(LimitedButler):
         The dataset types to cache on get.
     no_copy_on_cache : `set` [`str`], optional
         The dataset types for which to not return copies when cached.
+    cache_sizes : `~collections.abc.Mapping` [`str`, `int`], optional
+        The number of datasets of each dataset type to hold, evicting the
+        least recently used. Dataset types not in the mapping hold one.
     """
 
     def __init__(
@@ -82,13 +89,15 @@ class CachingLimitedButler(LimitedButler):
         cache_on_put: Set[str] = frozenset(),
         cache_on_get: Set[str] = frozenset(),
         no_copy_on_cache: Set[str] = frozenset(),
+        cache_sizes: Mapping[str, int] | None = None,
     ):
         self._wrapped = wrapped
         self.storageClasses = self._wrapped.storageClasses
         self._cache_on_put = cache_on_put
         self._cache_on_get = cache_on_get
-        self._cache: dict[str, tuple[DatasetId, InMemoryDatasetHandle]] = {}
+        self._cache: dict[str, OrderedDict[DatasetId, InMemoryDatasetHandle]] = {}
         self._no_copy_on_cache = no_copy_on_cache
+        self._cache_sizes = cache_sizes if cache_sizes is not None else {}
 
     def close(self) -> None:
         self._wrapped.close()
@@ -104,6 +113,20 @@ class CachingLimitedButler(LimitedButler):
         # butler.
         self._wrapped._metrics = metrics
 
+    def _get_cached(self, ref: DatasetRef) -> InMemoryDatasetHandle | None:
+        entries = self._cache.get(ref.datasetType.name)
+        if entries is None or (handle := entries.get(ref.id)) is None:
+            return None
+        entries.move_to_end(ref.id)
+        return handle
+
+    def _add_to_cache(self, ref: DatasetRef, handle: InMemoryDatasetHandle) -> None:
+        entries = self._cache.setdefault(ref.datasetType.name, OrderedDict())
+        entries[ref.id] = handle
+        entries.move_to_end(ref.id)
+        while len(entries) > self._cache_sizes.get(ref.datasetType.name, 1):
+            entries.popitem(last=False)
+
     def get(
         self,
         ref: DatasetRef,
@@ -117,12 +140,9 @@ class CachingLimitedButler(LimitedButler):
         elif isinstance(storageClass, str):
             storageClass = self.storageClasses.getStorageClass(storageClass)
 
-        # check if we have this dataset type in the cache
-        if cached := self._cache.get(ref.datasetType.name):
-            dataset_id, handle = cached
-            if dataset_id == ref.id:  # if we do, check it's the right object
-                _LOG.debug("Returning cached dataset %s", ref)
-                return handle.get(parameters=parameters, storageClass=storageClass)
+        if (handle := self._get_cached(ref)) is not None:
+            _LOG.debug("Returning cached dataset %s", ref)
+            return handle.get(parameters=parameters, storageClass=storageClass)
 
         obj = self._wrapped.get(ref, parameters=parameters, storageClass=storageClass)
         if ref.datasetType.name in self._cache_on_get and not parameters:
@@ -133,7 +153,7 @@ class CachingLimitedButler(LimitedButler):
                 copy=ref.datasetType.name not in self._no_copy_on_cache,
             )
             # and not parameters is to make sure we don't cache sub-images etc
-            self._cache[ref.datasetType.name] = (ref.id, handle)
+            self._add_to_cache(ref, handle)
             _LOG.debug("Cached dataset %s", ref)
             # make sure copy fires if needed
             return handle.get()
@@ -154,11 +174,9 @@ class CachingLimitedButler(LimitedButler):
         result = {}
         unknown_refs = []
         for ref in refs:
-            if cached := self._cache.get(ref.datasetType.name):
-                dataset_id, _ = cached
-                if dataset_id == ref.id:
-                    result[ref] = True
-                    continue
+            if ref.id in self._cache.get(ref.datasetType.name, {}):
+                result[ref] = True
+                continue
             unknown_refs.append(ref)
 
         result.update(self._wrapped.stored_many(unknown_refs))
@@ -169,8 +187,8 @@ class CachingLimitedButler(LimitedButler):
 
     def put(self, obj: Any, ref: DatasetRef, /, *, provenance: DatasetProvenance | None = None) -> DatasetRef:
         if ref.datasetType.name in self._cache_on_put:
-            self._cache[ref.datasetType.name] = (
-                ref.id,
+            self._add_to_cache(
+                ref,
                 InMemoryDatasetHandle(
                     obj,
                     storageClass=ref.datasetType.storageClass,
@@ -192,10 +210,8 @@ class CachingLimitedButler(LimitedButler):
     ) -> None:
         refs = list(refs)
         for ref in refs:
-            if cached := self._cache.get(ref.datasetType.name):
-                dataset_id, _ = cached
-                if dataset_id == ref.id:
-                    del self._cache[ref.datasetType.name]
+            if (entries := self._cache.get(ref.datasetType.name)) is not None:
+                entries.pop(ref.id, None)
 
         return self._wrapped.pruneDatasets(
             refs, disassociate=disassociate, unstore=unstore, tags=tags, purge=purge
