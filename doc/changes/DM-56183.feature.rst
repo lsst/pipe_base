@@ -1,0 +1,1 @@
+Added a ``cache_sizes`` argument to ``CachingLimitedButler``, so that it can hold more than one dataset of each dataset type, e.g. a calibration for each of several detectors and filters.

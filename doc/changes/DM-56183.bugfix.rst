@@ -1,0 +1,1 @@
+``CachingLimitedButler`` no longer caches a dataset whose ``put`` fails, so such a dataset is no longer reported as stored or returned by ``get``.
