@@ -39,9 +39,9 @@ import pydantic
 from ._task_metadata import TaskMetadata
 
 
-def _gc_stats() -> dict[str, list[int]]:
+def _gc_stats() -> dict[str, list[int | float]]:
     """Convert result of `gc.get_stats` to a dictionary of lists."""
-    result: dict[str, list[int]] = defaultdict(list)
+    result: dict[str, list[int | float]] = defaultdict(list)
     for gen_stats in gc.get_stats():
         for key, stat in gen_stats.items():
             result[key].append(stat)
@@ -71,16 +71,19 @@ class GcMetrics(pydantic.BaseModel):
     end_count: list[int] | None = None
     """GC collection counts on exiting context (`list`[`int`] or `None`)."""
 
-    start_stats: dict[str, list[int]] | None = None
-    """GC stats on entering context (`dict`[`str`, `list`[`int`]] or `None`).
+    start_stats: dict[str, list[int | float]] | None = None
+    """GC stats on entering context (`dict`[`str`, `list`[`int` | `float`]]
+    or `None`).
 
     These are the same values as returned from `gc.get_stats` but rearranged
-    to be indexed by string key first and generation second.
+    to be indexed by string key first and generation second. The set of keys
+    depends on the Python version, and some values (e.g. ``duration``) are
+    floats.
     """
 
-    end_stats: dict[str, list[int]] | None = None
+    end_stats: dict[str, list[int | float]] | None = None
     """GC stats on exiting context, same format as `start_stats`
-    (`dict`[`str`, `list`[`int`]] or `None`).
+    (`dict`[`str`, `list`[`int` | `float`]] or `None`).
     """
 
     def __enter__(self) -> Self:
