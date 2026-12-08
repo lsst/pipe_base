@@ -65,7 +65,9 @@ class CachingLimitedButler(LimitedButler):
     `cache_on_put` and `cache_on_get` attributes, respectively.
 
     By default, copies of the cached items are returned on `get`, so that code
-    is free to operate on data in-place. A `no_copy_on_cache` attribute also
+    is free to operate on data in-place. Nothing is copied on `put`, though,
+    so an object must not be modified once it has been put, or the cached
+    dataset changes with it. A `no_copy_on_cache` attribute also
     exists to tell the `CachingLimitedButler` not to return copies when it is
     known that the calling code can be trusted not to change values, e.g. when
     passing calibs to `isrTask`.
