@@ -1,3 +1,12 @@
+lsst-pipe-base v30.0.13 (2026-12-08)
+====================================
+
+Bug Fixes
+---------
+
+- Fetching any dataset stored in a remote provenance graph now uses partial reads even when the Butler cache is enabled. (`DM-57392 <https://rubinobs.atlassian.net/browse/DM-57392>`_)
+
+
 lsst-pipe-base v30.0.12 (2026-10-27)
 ====================================
 
