@@ -57,7 +57,8 @@ class CachingLimitedButler(LimitedButler):
     dataset type it holds the most recently used dataset, or with
     ``cache_sizes`` several, e.g. a calibration for each of a number of
     detectors and filters. A cached dataset is only returned for a reference
-    with the same dataset ID.
+    with the same dataset ID, and is assumed not to change while it is cached,
+    as nothing but `pruneDatasets` on this butler invalidates it.
 
     The dataset types which will be cached on put/get are controlled via the
     `cache_on_put` and `cache_on_get` attributes, respectively.
@@ -81,6 +82,12 @@ class CachingLimitedButler(LimitedButler):
     cache_sizes : `~collections.abc.Mapping` [`str`, `int`], optional
         The number of datasets of each dataset type to hold, evicting the
         least recently used. Dataset types not in the mapping hold one.
+
+    Raises
+    ------
+    ValueError
+        Raised if ``cache_sizes`` names a dataset type that is not cached on
+        put or get, or gives a size of less than one.
     """
 
     def __init__(
@@ -97,7 +104,12 @@ class CachingLimitedButler(LimitedButler):
         self._cache_on_get = cache_on_get
         self._cache: dict[str, OrderedDict[DatasetId, InMemoryDatasetHandle]] = {}
         self._no_copy_on_cache = no_copy_on_cache
-        self._cache_sizes = cache_sizes if cache_sizes is not None else {}
+        self._cache_sizes = dict(cache_sizes) if cache_sizes is not None else {}
+        for name, size in self._cache_sizes.items():
+            if name not in cache_on_put and name not in cache_on_get:
+                raise ValueError(f"Cache size given for {name!r}, which is not cached on put or get.")
+            if size < 1:
+                raise ValueError(f"Cache size for {name!r} must be at least 1, not {size}.")
 
     def close(self) -> None:
         self._wrapped.close()

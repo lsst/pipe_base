@@ -76,7 +76,7 @@ class CachingLimitedButlerTestCase(unittest.TestCase):
         refs = helper.insert_datasets("dataset_auto0")
         return refs, helper.make_limited_butler()
 
-    def test_holds_one_per_dataset_type_by_default(self):
+    def test_holds_one_dataset_by_default(self):
         refs, butler = self._make_flat_like_datasets()
         name = refs[0].datasetType.name
         caching_butler = CachingLimitedButler(butler, cache_on_get={name})
@@ -102,6 +102,44 @@ class CachingLimitedButlerTestCase(unittest.TestCase):
                 self.assertEqual(dataset.dataset_id, ref.id)
                 self.assertEqual(dataset.data_id, dict(ref.dataId.mapping))
             self.assertEqual(metrics.n_get, 0)
+
+    def test_cache_sizes_are_per_dataset_type(self):
+        helper = InMemoryRepo("base.yaml")
+        self.enterContext(helper)
+        helper.add_task(dimensions=["detector", "physical_filter"])
+        helper.add_task(dimensions=["detector", "physical_filter"])
+        sized = helper.insert_datasets("dataset_auto0")
+        unsized = helper.insert_datasets("dataset_auto1")
+        sized_name = sized[0].datasetType.name
+        unsized_name = unsized[0].datasetType.name
+        caching_butler = CachingLimitedButler(
+            helper.make_limited_butler(),
+            cache_on_get={sized_name, unsized_name},
+            cache_sizes={sized_name: 2},
+        )
+        for ref in (sized[0], sized[1], unsized[0], unsized[1]):
+            caching_butler.get(ref)
+        with caching_butler.record_metrics() as metrics:
+            for ref in (sized[0], sized[1], unsized[1]):
+                caching_butler.get(ref)
+            self.assertEqual(metrics.n_get, 0)
+            caching_butler.get(unsized[0])
+            self.assertEqual(metrics.n_get, 1)
+
+    def test_cache_sizes_must_be_at_least_one(self):
+        refs, butler = self._make_flat_like_datasets()
+        name = refs[0].datasetType.name
+        for size in (0, -1):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                CachingLimitedButler(butler, cache_on_get={name}, cache_sizes={name: size})
+
+    def test_cache_sizes_must_name_a_cached_dataset_type(self):
+        # A misspelt name would otherwise be ignored, leaving the intended
+        # dataset type holding only one.
+        refs, butler = self._make_flat_like_datasets()
+        name = refs[0].datasetType.name
+        with self.assertRaises(ValueError):
+            CachingLimitedButler(butler, cache_on_get={name}, cache_sizes={f"{name}s": 2})
 
     def test_evicts_least_recently_used(self):
         refs, butler = self._make_flat_like_datasets()
