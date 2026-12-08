@@ -30,6 +30,7 @@ from __future__ import annotations
 __all__ = ["CachingLimitedButler"]
 
 import logging
+import operator
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Set
 from typing import Any
@@ -80,11 +81,14 @@ class CachingLimitedButler(LimitedButler):
     no_copy_on_cache : `set` [`str`], optional
         The dataset types for which to not return copies when cached.
     cache_sizes : `~collections.abc.Mapping` [`str`, `int`], optional
-        The number of datasets of each dataset type to hold, evicting the
-        least recently used. Dataset types not in the mapping hold one.
+        The number of datasets of each dataset type to hold, keyed by dataset
+        type name, evicting the least recently used. Dataset types not in the
+        mapping hold one.
 
     Raises
     ------
+    TypeError
+        Raised if a size in ``cache_sizes`` is not an integer.
     ValueError
         Raised if ``cache_sizes`` names a dataset type that is not cached on
         put or get, or gives a size of less than one.
@@ -102,14 +106,22 @@ class CachingLimitedButler(LimitedButler):
         self.storageClasses = self._wrapped.storageClasses
         self._cache_on_put = cache_on_put
         self._cache_on_get = cache_on_get
+        # OrderedDict rather than dict for its move_to_end and
+        # popitem(last=False), which keep each dataset type's entries in
+        # least to most recently used order for eviction.
         self._cache: dict[str, OrderedDict[DatasetId, InMemoryDatasetHandle]] = {}
         self._no_copy_on_cache = no_copy_on_cache
-        self._cache_sizes = dict(cache_sizes) if cache_sizes is not None else {}
-        for name, size in self._cache_sizes.items():
+        self._cache_sizes: dict[str, int] = {}
+        for name, size in (cache_sizes or {}).items():
             if name not in cache_on_put and name not in cache_on_get:
                 raise ValueError(f"Cache size given for {name!r}, which is not cached on put or get.")
+            try:
+                size = operator.index(size)
+            except TypeError:
+                raise TypeError(f"Cache size for {name!r} must be an integer, not {size!r}.") from None
             if size < 1:
                 raise ValueError(f"Cache size for {name!r} must be at least 1, not {size}.")
+            self._cache_sizes[name] = size
 
     def close(self) -> None:
         self._wrapped.close()

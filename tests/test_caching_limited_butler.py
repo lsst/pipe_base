@@ -133,8 +133,17 @@ class CachingLimitedButlerTestCase(unittest.TestCase):
             with self.subTest(size=size), self.assertRaises(ValueError):
                 CachingLimitedButler(butler, cache_on_get={name}, cache_sizes={name: size})
 
+    def test_cache_sizes_must_be_integers(self):
+        # A float size, nan above all, compares in ways that would let the
+        # cache grow without limit.
+        refs, butler = self._make_flat_like_datasets()
+        name = refs[0].datasetType.name
+        for size in (1.5, float("nan"), "4"):
+            with self.subTest(size=size), self.assertRaises(TypeError):
+                CachingLimitedButler(butler, cache_on_get={name}, cache_sizes={name: size})
+
     def test_cache_sizes_must_name_a_cached_dataset_type(self):
-        # A misspelt name would otherwise be ignored, leaving the intended
+        # A misspelled name would otherwise be ignored, leaving the intended
         # dataset type holding only one.
         refs, butler = self._make_flat_like_datasets()
         name = refs[0].datasetType.name
