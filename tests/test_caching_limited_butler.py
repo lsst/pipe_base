@@ -31,7 +31,7 @@ import os
 import unittest
 
 import lsst.utils.tests
-from lsst.daf.butler import DatasetRef
+from lsst.daf.butler import DatasetRef, DatasetType, MissingDatasetTypeError
 from lsst.pipe.base.caching_limited_butler import CachingLimitedButler
 from lsst.pipe.base.tests.in_memory_limited_butler import InMemoryLimitedButler
 from lsst.pipe.base.tests.mocks import InMemoryRepo, MockDataset
@@ -191,6 +191,22 @@ class CachingLimitedButlerTestCase(unittest.TestCase):
             self.assertEqual(metrics.n_get, 0)
             caching_butler.get(new_refs[0])
             self.assertEqual(metrics.n_get, 1)
+
+    def test_failed_put_is_not_cached(self):
+        # The wrapped butler rejects a dataset type it does not know, so the
+        # dataset is never stored and must not be reported or served as if
+        # it were.
+        refs, butler = self._make_flat_like_datasets()
+        dataset_type = DatasetType(
+            "unregistered", refs[0].datasetType.dimensions, refs[0].datasetType.storageClass
+        )
+        ref = DatasetRef(dataset_type, refs[0].dataId, run="output")
+        caching_butler = CachingLimitedButler(butler, cache_on_put={dataset_type.name})
+        with self.assertRaises(MissingDatasetTypeError):
+            caching_butler.put(_mock_dataset(ref), ref)
+        self.assertEqual(caching_butler.stored_many([ref]), {ref: False})
+        with self.assertRaises(FileNotFoundError):
+            caching_butler.get(ref)
 
     def test_pruned_dataset_is_not_served_from_cache(self):
         refs, butler = self._make_flat_like_datasets()
