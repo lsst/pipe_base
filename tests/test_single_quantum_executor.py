@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import time
 import unittest
@@ -81,8 +82,10 @@ class SingleQuantumExecutorTestCase(unittest.TestCase):
         self.assertEqual(len(gc_metrics.end_threshold), 3)
         self.assertEqual(len(gc_metrics.start_count), 3)
         self.assertEqual(len(gc_metrics.end_count), 3)
-        self.assertEqual(set(gc_metrics.start_stats), {"collections", "collected", "uncollectable"})
-        self.assertEqual(set(gc_metrics.end_stats), {"collections", "collected", "uncollectable"})
+        # The available GC stats keys depend on the Python version.
+        expected_keys = set(gc.get_stats()[0])
+        self.assertEqual(set(gc_metrics.start_stats), expected_keys)
+        self.assertEqual(set(gc_metrics.end_stats), expected_keys)
 
     def test_skip_existing_execute(self) -> None:
         """Run execute() method twice, with skip_existing_in."""
