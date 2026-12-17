@@ -124,10 +124,12 @@ class GetSetDictMetadata(SetDictMetadata, GetDictMetadata, Protocol):
 # constant "inf" or "nan", since the Pydantic model_config ser_json_inf_nan
 # doesn't automatically get picked up by parent models. This before-validator
 # turns those nulls back into NaNs, making the metadata readable again.
-def _convert_null_to_nan(value: Any) -> float:
+# Every other value is passed through unchanged so that StrictFloat rejects
+# it and the enclosing union can match it as an int, bool or str instead.
+def _convert_null_to_nan(value: Any) -> Any:
     if value is None:
         return float("nan")
-    return float(value)
+    return value
 
 
 type _NullToNanFloat = Annotated[StrictFloat, BeforeValidator(_convert_null_to_nan)]
