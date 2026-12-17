@@ -194,6 +194,34 @@ class TaskMetadataTestCase(unittest.TestCase):
         new_meta = TaskMetadata.model_validate_json(meta.model_dump_json())
         self.assertTrue(math.isnan(new_meta["nan"]))
 
+    def test_null_is_nan(self):
+        """Check that JSON null is read as NaN."""
+        meta = TaskMetadata.model_validate_json('{"scalars": {"a": null}, "arrays": {"b": [null, 1.5]}}')
+        self.assertTrue(math.isnan(meta["a"]))
+        self.assertTrue(math.isnan(meta.getArray("b")[0]))
+        self.assertEqual(meta.getArray("b")[1], 1.5)
+
+    def test_round_trip_keeps_types(self):
+        """Check that values keep their types through a JSON round trip,
+        including strings that `float` would accept, such as host names.
+        """
+        meta = TaskMetadata()
+        meta["exponent"] = "3809388e4845"
+        meta["digits"] = "1234567"
+        meta["int"] = 5
+        meta["bool"] = True
+        meta["float"] = 2.5
+        meta["str_list"] = ["12e3", "4"]
+        meta["int_list"] = [6, 7]
+        meta["bool_list"] = [False, True]
+        new_meta = TaskMetadata.model_validate_json(meta.model_dump_json())
+        for key in meta.names():
+            with self.subTest(key=key):
+                original = meta.getArray(key)
+                round_tripped = new_meta.getArray(key)
+                self.assertEqual(round_tripped, original)
+                self.assertEqual([type(v) for v in round_tripped], [type(v) for v in original])
+
     def testDict(self):
         """Construct a TaskMetadata from a dictionary."""
         d = {"a": "b", "c": 1, "d": [1, 2], "e": {"f": "g", "h": {"i": [3, 4]}}}

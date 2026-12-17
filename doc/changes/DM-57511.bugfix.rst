@@ -1,0 +1,1 @@
+Fixed ``TaskMetadata`` converting integers, booleans, and strings that look like numbers (such as some host names) to floats when read from JSON.
