@@ -33,9 +33,17 @@ import contextlib
 import datetime
 from abc import ABCMeta, abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Self, cast, final
+from typing import Any, Self, cast, final
 
-from lsst.daf.butler import DataCoordinate, DataId, DimensionPacker, DimensionRecord, Formatter, FormatterV2
+from lsst.daf.butler import (
+    DataCoordinate,
+    DataId,
+    DimensionPacker,
+    DimensionRecord,
+    Formatter,
+    FormatterV2,
+    Registry,
+)
 from lsst.daf.butler.registry import DataIdError
 from lsst.pex.config import Config, RegistryField
 from lsst.resources import ResourcePath, ResourcePathExpression
@@ -43,9 +51,6 @@ from lsst.utils import doImportType
 from lsst.utils.introspection import get_full_type_name
 
 from ._observation_dimension_packer import observation_packer_registry
-
-if TYPE_CHECKING:
-    from lsst.daf.butler import Registry
 
 
 class Instrument(metaclass=ABCMeta):

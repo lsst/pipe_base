@@ -28,16 +28,13 @@ import contextlib
 import logging
 import weakref
 from collections.abc import Callable, Iterator, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 import lsst.utils
 import lsst.utils.introspection
 import lsst.utils.logging
-from lsst.pex.config import ConfigurableField
+from lsst.pex.config import Config, ConfigurableField
 from lsst.utils.timer import logInfo
-
-if TYPE_CHECKING:
-    from lsst.pex.config import Config
 
 try:
     import lsstDebug  # type: ignore
