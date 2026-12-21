@@ -34,7 +34,7 @@ dependencies = [
     "pyyaml >= 5.1",
     "numpy >= 1.17",
     "frozendict",
-    "zstandard >=0.23.0,<0.24",
+    "zstandard >=0.23.0,<0.26",
 ]
 
 dynamic = ["version"]
