@@ -1,0 +1,1 @@
+Sped up reading all datasets or quanta from a provenance quantum graph by honoring the page size and skipping an unnecessary read of the address file.
