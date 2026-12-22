@@ -37,19 +37,22 @@ import time
 import types
 import unittest.mock
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any, cast
 
 import astropy.table
+import astropy.units
 import click.testing
 import numpy as np
+import pyarrow.parquet as pq
 import pydantic
 from click.testing import CliRunner, Result
 
 import lsst.utils.tests
 from lsst.daf.butler import Butler, ButlerLogRecords, QuantumBackedButler
 from lsst.daf.butler.datastore.cache_manager import DatastoreCacheManager
+from lsst.daf.butler.formatters.parquet import arrow_to_astropy
 from lsst.pex.config import Config
 from lsst.pipe.base import (
     AlgorithmError,
@@ -92,6 +95,12 @@ from lsst.pipe.base.tests.mocks import (
 from lsst.pipe.base.tests.util import patch_deterministic_uuid4
 from lsst.resources import ResourcePath
 from lsst.utils.packages import Packages
+
+
+def _resource_usage_colnames(percentiles: Sequence[int]) -> list[str]:
+    return ["task", "quanta", "integrated_runtime_hrs"] + [
+        f"{name}_p{p:03d}" for name in ("mem_GB", "runtime_s", "walltime_s") for p in percentiles
+    ]
 
 
 @dataclasses.dataclass
@@ -516,6 +525,7 @@ class AggregatorTestCase(unittest.TestCase):
                 ),
             )
         self.check_resource_usage_table(prov, expect_failure=expect_failure, start_time=start_time)
+        self.check_resource_usage_summary_table(prov, expect_failure=expect_failure)
         self.check_packages(butler)
         self.check_configs(butler, prov)
         self.check_quantum_table(prov, expect_failure=expect_failure)
@@ -781,6 +791,87 @@ class AggregatorTestCase(unittest.TestCase):
         self.assertTrue(np.all(tbl["init_time"] >= 0.0))
         self.assertTrue(np.all(tbl["prep_time"] > 0.0))
         self.assertTrue(np.all(tbl["run_time"] >= 0.0))
+
+    def check_resource_usage_summary_table(self, prov: ProvenanceQuantumGraph, expect_failure: bool) -> None:
+        """Check `ProvenanceQuantumGraph.make_resource_usage_summary_table`.
+
+        Parameters
+        ----------
+        prov : `lsst.pipe.base.quantum_graph.ProvenanceQuantumGraph`
+            Reader for the provenance quantum graph.
+        expect_failure : `bool`
+            Whether to expect one quantum of 'calibrate' to fail (`True`) or
+            succeed without writing anything (`False`).
+        """
+        percentiles = (0, 1, 5, 32, 50, 68, 95, 99, 100)
+        tbl = prov.make_resource_usage_summary_table()
+        self.assertEqual(tbl.colnames, _resource_usage_colnames(percentiles))
+        self.assertEqual(list(tbl["task"]), ["calibrate", "coadd", "consolidate", "resample"])
+        status_table = prov.make_quantum_table()
+        successful = dict(zip(status_table["Task"], status_table["Successful"]))
+        self.assertEqual(
+            dict(zip(tbl["task"], tbl["quanta"])),
+            {label: n for label, n in successful.items() if n > 0},
+        )
+        if expect_failure:
+            # The failed quantum's resource usage falls back to the log's extra
+            # provenance, so row selection cannot just check for a
+            # `QuantumResourceUsage` if it's only supposed to include
+            # successes.
+            (failed_info,) = (
+                prov.quantum_only_xgraph.nodes[quantum_id]
+                for quantum_id in prov.quanta_by_task["calibrate"].values()
+                if prov.quantum_only_xgraph.nodes[quantum_id]["status"] is QuantumAttemptStatus.FAILED
+            )
+            self.assertIsNotNone(failed_info["resource_usage"])
+        for i, task_label in enumerate(tbl["task"]):
+            usage = [
+                info["resource_usage"]
+                for quantum_id in prov.quanta_by_task[task_label].values()
+                if (info := prov.quantum_only_xgraph.nodes[quantum_id])["status"].has_metadata
+            ]
+            self.assertEqual(tbl["quanta"][i], len(usage))
+            memory = [u.memory / 1024**3 for u in usage]
+            cpu_run = [u.run_time_cpu for u in usage]
+            wall_total = [u.total_time for u in usage]
+            self.assertAlmostEqual(tbl["integrated_runtime_hrs"][i], sum(cpu_run) / 3600)
+            for p in percentiles:
+                np.testing.assert_allclose(tbl[f"mem_GB_p{p:03d}"][i], np.quantile(memory, p / 100))
+                np.testing.assert_allclose(tbl[f"runtime_s_p{p:03d}"][i], np.quantile(cpu_run, p / 100))
+                np.testing.assert_allclose(tbl[f"walltime_s_p{p:03d}"][i], np.quantile(wall_total, p / 100))
+        # 'calibrate' is the first row, alphabetically.
+        calibrate_usage = [
+            info["resource_usage"]
+            for quantum_id in prov.quanta_by_task["calibrate"].values()
+            if (info := prov.quantum_only_xgraph.nodes[quantum_id])["status"].has_metadata
+        ]
+        wall_run = [u.run_time for u in calibrate_usage]
+        wall_tbl = prov.make_resource_usage_summary_table(run_time_basis="wall")
+        self.assertTrue(np.array_equal(wall_tbl["mem_GB_p050"], tbl["mem_GB_p050"]))
+        self.assertTrue(np.array_equal(wall_tbl["walltime_s_p050"], tbl["walltime_s_p050"]))
+        self.assertAlmostEqual(wall_tbl["integrated_runtime_hrs"][0], sum(wall_run) / 3600)
+        np.testing.assert_allclose(wall_tbl["runtime_s_p050"][0], np.quantile(wall_run, 0.5))
+        custom_tbl = prov.make_resource_usage_summary_table(quantiles=(0.25, 0.75))
+        self.assertEqual(custom_tbl.colnames, _resource_usage_colnames((25, 75)))
+
+    def check_resource_usage_parquet(self, path: str) -> None:
+        """Check a Parquet resource usage summary table written by the CLI.
+
+        Parameters
+        ----------
+        path : `str`
+            Path of the Parquet file to read.
+        """
+        tbl = arrow_to_astropy(pq.read_table(path))
+        self.assertEqual(tbl.colnames, _resource_usage_colnames((0, 1, 5, 32, 50, 68, 95, 99, 100)))
+        self.assertEqual(list(tbl["task"]), ["calibrate", "coadd", "consolidate", "resample"])
+        # 'calibrate' runs 8 quanta in this scenario, one of which fails.
+        self.assertEqual(tbl["quanta"][0], 7)
+        self.assertTrue(np.all(tbl["integrated_runtime_hrs"] > 0.0))
+        self.assertTrue(np.all(tbl["mem_GB_p050"] > 0.0))
+        self.assertEqual(tbl["integrated_runtime_hrs"].unit, astropy.units.h)
+        self.assertEqual(tbl["mem_GB_p050"].unit, astropy.units.GiB)
+        self.assertEqual(tbl["runtime_s_p050"].unit, astropy.units.s)
 
     def check_quantum_table(self, prov: ProvenanceQuantumGraph, expect_failure: bool) -> None:
         """Check `ProvenanceQuantumGraph.make_quantum_table`.
@@ -1220,11 +1311,14 @@ class AggregatorTestCase(unittest.TestCase):
                     cast(str, prep.config.output_path),
                     "--status-report",
                     os.path.join(report_root, "report.json"),
+                    "--resource-usage-table",
+                    os.path.join(report_root, "resource_usage.parquet"),
                     "--data-id-table-dir",
                     os.path.join(report_root, "data_ids"),
                 ),
             )
             self.check_provenance_report(result, report_root)
+            self.check_resource_usage_parquet(os.path.join(report_root, "resource_usage.parquet"))
 
             ingest_graph(prep.butler_path, prep.config.output_path, transfer="move", batch_size=10)
 
@@ -1237,11 +1331,14 @@ class AggregatorTestCase(unittest.TestCase):
                     *prep.butler.collections.defaults,
                     "--status-report",
                     os.path.join(report_root, "report.json"),
+                    "--resource-usage-table",
+                    os.path.join(report_root, "resource_usage.parquet"),
                     "--data-id-table-dir",
                     os.path.join(report_root, "data_ids"),
                 ),
             )
             self.check_provenance_report(result, os.path.join(report_root))
+            self.check_resource_usage_parquet(os.path.join(report_root, "resource_usage.parquet"))
 
     def test_provenance_report_cli_json_output(self) -> None:
         """Test the json output option with a mocked implementation."""
@@ -1277,6 +1374,7 @@ class AggregatorTestCase(unittest.TestCase):
 
         class MakeManyReportsArgs(pydantic.BaseModel):
             status_report_file: str | None = None
+            resource_usage_table_file: str | None = None
             print_quantum_table: bool = True
             print_exception_table: bool = True
             states: list[QuantumAttemptStatus] = pydantic.Field(
@@ -1360,6 +1458,15 @@ class AggregatorTestCase(unittest.TestCase):
                 repo_or_filename="repo",
                 collection="collection1",
                 status_report_file="filename2",
+            )
+            check(
+                runner.invoke(
+                    provenance_report_cli,
+                    ("repo", "collection1", "--resource-usage-table", "resource_usage.parquet"),
+                ),
+                repo_or_filename="repo",
+                collection="collection1",
+                resource_usage_table_file="resource_usage.parquet",
             )
             check(
                 runner.invoke(provenance_report_cli, ("repo", "collection1", "--state", "SUCCESSFUL")),

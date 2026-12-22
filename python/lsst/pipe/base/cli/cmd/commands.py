@@ -341,6 +341,15 @@ def ingest_graph(
     help="File or URI (.json) for a detailed report (with data IDs) on quanta with certain states.",
 )
 @click.option(
+    "--resource-usage-table",
+    default=None,
+    metavar="URI",
+    help=(
+        "File or URI (.parquet) for a per-task summary table of resource usage "
+        "quantiles (memory, run time, and wall time)."
+    ),
+)
+@click.option(
     "--quantum-table/--no-quantum-table",
     default=True,
     help="Whether to print summary of quantum status counts to STDOUT.",
@@ -383,6 +392,7 @@ def provenance_report(
     state: Iterable[QuantumAttemptStatus],
     no_state: Iterable[str],
     status_report: str | None,
+    resource_usage_table: str | None,
     quantum_table: bool = False,
     exception_table: bool = False,
     caveat: Iterable[QuantumSuccessCaveats],
@@ -415,6 +425,7 @@ def provenance_report(
     with ProvenanceQuantumGraph.from_args(repo_or_qg, collection=collection, datasets=()) as (graph, _):
         graph.make_many_reports(
             status_report_file=status_report,
+            resource_usage_table_file=resource_usage_table,
             states=states,
             print_quantum_table=quantum_table,
             print_exception_table=exception_table,

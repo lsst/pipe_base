@@ -53,16 +53,18 @@ import json
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import astropy.table
 import networkx
 import numpy as np
+import pyarrow.parquet as pq
 import pydantic
 
 from lsst.daf.butler import Butler, DataCoordinate
+from lsst.daf.butler.formatters.parquet import astropy_to_arrow
 from lsst.daf.butler.logging import ButlerLogRecord, ButlerLogRecords
 from lsst.resources import ResourcePath, ResourcePathExpression
 from lsst.utils.iteration import ensure_iterable
@@ -1470,6 +1472,82 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         array = np.array(rows, dtype=row_dtype)
         return astropy.table.Table(array, units=QuantumResourceUsage.get_units())
 
+    def make_resource_usage_summary_table(
+        self,
+        quantiles: Sequence[float] = (0.0, 0.01, 0.05, 0.32, 0.50, 0.68, 0.95, 0.99, 1.0),
+        run_time_basis: Literal["cpu", "wall"] = "cpu",
+    ) -> astropy.table.Table:
+        """Make an `~astropy.table.Table` of resource usage quantiles,
+        with one row per task label.
+
+        Parameters
+        ----------
+        quantiles : `~collections.abc.Sequence` [ `float` ], optional
+            Quantiles to compute, each in the range [0, 1].
+        run_time_basis : {"cpu", "wall"}, optional
+            Whether the ``runtime_s_*`` columns (and the
+            ``integrated_runtime_hrs`` column) measure CPU time or
+            wall-clock time spent executing each quantum's "run" step.
+
+        Returns
+        -------
+        table : `astropy.table.Table`
+            A table with one row per task that executed at least one quantum,
+            with columns for the task label, the number of quanta, the
+            integrated run time in hours (``integrated_runtime_hrs``), and
+            quantiles of peak memory (``mem_GB_*``, in GiB), run time
+            (``runtime_s_*``, in seconds), and total "prep" + "init" + "run"
+            wall-clock time (``walltime_s_*``, in seconds), with percentile
+            suffixes derived from ``quantiles``.
+
+        Notes
+        -----
+        The default quantiles and column naming match the
+        ``ResourceUsageSummary`` dataset produced by
+        `lsst.analysis.tools.tasks.gatherResourceUsage.ConsolidateResourceUsageTask`,
+        so summaries of new runs are comparable with old ones.
+
+        Only quanta whose last attempt wrote task metadata contribute.  That
+        excludes quanta that failed or were blocked (even when their resource
+        usage could be recovered from log extra provenance), and includes any
+        quanta that succeeded with caveats.
+        """
+        percentile_suffixes = [f"p{round(q * 100):03d}" for q in quantiles]
+        units: dict[str, str] = {"integrated_runtime_hrs": "h"}
+        units |= {f"mem_GB_{suffix}": "GiB" for suffix in percentile_suffixes}
+        units |= {
+            f"{name}_{suffix}": "s" for name in ("runtime_s", "walltime_s") for suffix in percentile_suffixes
+        }
+        rows: list[dict[str, Any]] = []
+        for task_label in sorted(self.quanta_by_task):
+            usage = [
+                resource_usage
+                for quantum_id in self.quanta_by_task[task_label].values()
+                if (info := self._quantum_only_xgraph.nodes[quantum_id])["status"].has_metadata
+                and (resource_usage := info["resource_usage"]) is not None
+            ]
+            if not usage:
+                continue
+            if run_time_basis == "cpu":
+                run_times = [resource_usage.run_time_cpu for resource_usage in usage]
+            else:
+                run_times = [resource_usage.run_time for resource_usage in usage]
+            row: dict[str, Any] = {
+                "task": task_label,
+                "quanta": len(usage),
+                "integrated_runtime_hrs": sum(run_times) / 3600,
+            }
+            columns = (
+                ("mem_GB", [resource_usage.memory / 1024**3 for resource_usage in usage]),
+                ("runtime_s", run_times),
+                ("walltime_s", [resource_usage.total_time for resource_usage in usage]),
+            )
+            for name, values in columns:
+                for q, suffix in zip(quantiles, percentile_suffixes, strict=True):
+                    row[f"{name}_{suffix}"] = np.quantile(values, q)
+            rows.append(row)
+        return astropy.table.Table(rows, units=units)
+
     def make_status_report(
         self,
         states: Iterable[QuantumAttemptStatus] = (
@@ -1573,6 +1651,7 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         ),
         *,
         status_report_file: ResourcePathExpression | None = None,
+        resource_usage_table_file: ResourcePathExpression | None = None,
         print_quantum_table: bool = False,
         print_exception_table: bool = False,
         also: QuantumAttemptStatus | Iterable[QuantumAttemptStatus] = (),
@@ -1594,6 +1673,10 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         status_report_file : convertible to `~lsst.resources.ResourcePath`,
                 optional
             Filename for the JSON status report (see `make_status_report`).
+        resource_usage_table_file : convertible to \
+                `~lsst.resources.ResourcePath`, optional
+            Filename for the per-task resource usage summary table (see
+            `make_resource_usage_summary_table`), written in Parquet format.
         print_quantum_table : `bool`, optional
             If `True`, print a quantum summary table (counts only) to STDOUT.
         print_exception_table : `bool`, optional
@@ -1649,6 +1732,12 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
                     status_report_file.dirname().mkdir()
                 with ResourcePath(status_report_file).open("w") as stream:
                     stream.write(status_report.model_dump_json(indent=2))
+        if resource_usage_table_file is not None:
+            resource_usage_table_file = ResourcePath(resource_usage_table_file)
+            if resource_usage_table_file.isLocal:
+                resource_usage_table_file.dirname().mkdir()
+            with resource_usage_table_file.open("wb") as stream:
+                pq.write_table(astropy_to_arrow(self.make_resource_usage_summary_table()), stream)
         if print_quantum_table:
             quantum_table = self.make_quantum_table(expand_caveats=expand_caveats, as_table=as_table)
             match (len(quantum_table) > 0, quantum_table):

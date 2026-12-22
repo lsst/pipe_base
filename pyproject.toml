@@ -28,6 +28,7 @@ dependencies = [
     "lsst-daf-butler",
     "lsst-pex-config",
     "astropy",
+    "pyarrow",
     "pydantic >=2,<3.0",
     "networkx",
     "wcwidth",
