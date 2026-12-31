@@ -240,6 +240,8 @@ class PipelineGraphTestCase(unittest.TestCase):
         roundtripped = PipelineGraph._read_stream(stream)
         self.check_make_xgraph(roundtripped, resolved=True)
         self.assertEqual(roundtripped.steps, self.graph.steps)
+        for name, node in roundtripped.dataset_types.items():
+            self.assertCountEqual(node.consuming_edges, roundtripped.consuming_edges_of(name))
 
     def test_resolved_file_io(self) -> None:
         """Test round-tripping a resolved PipelineGraph through file
@@ -700,6 +702,8 @@ class PipelineGraphTestCase(unittest.TestCase):
         )
         test_edges = set(xgraph.edges)
         self.assertEqual(test_edges, expected_edges)
+        for edge in itertools.chain(graph.iter_edges(), graph.iter_edges(init=True)):
+            self.assertIs(xgraph.edges[edge.key]["is_init"], edge.is_init)
         expected_nodes = {
             NodeKey(NodeType.TASK_INIT, "a"): self.get_expected_task_init_node(
                 "a", resolved, imported_and_configured=imported_and_configured
