@@ -45,7 +45,7 @@ import warnings
 from collections import Counter
 from collections.abc import Generator, Hashable, Iterable, MutableMapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import yaml
 
@@ -506,21 +506,25 @@ class ImportIR:
         if self.instrument is not _Tags.KeepInstrument:
             tmp_pipeline.instrument = self.instrument
 
+        # Handle labeled subsets being specified in the include or exclude
+        # list.
+        listed_labels: set[str] = set()
+        for label in self.include or self.exclude or ():
+            if label in tmp_pipeline.labeled_subsets:
+                listed_labels.update(tmp_pipeline.labeled_subsets[label].subset)
+            else:
+                listed_labels.add(label)
+
         included_labels = set()
         renamed_tasks = {}
         for label in tmp_pipeline.tasks:
-            is_included = self.include and label in self.include
             if (
-                is_included
-                or (self.exclude and label not in self.exclude)
+                (self.include and label in listed_labels)
+                or (self.exclude and label not in listed_labels)
                 or (self.include is None and self.exclude is None)
             ):
                 if (label_new := self.rename.get(label)) is not None:
                     renamed_tasks[label] = label_new
-                    if is_included:
-                        self.include = [
-                            label_new if (x == label) else label for x in cast(list[str], self.include)
-                        ]
                 else:
                     label_new = label
                 included_labels.add(label_new)
@@ -533,21 +537,17 @@ class ImportIR:
                 task = tmp_pipeline.tasks.pop(label)
                 task.label = label_new
                 tmp_pipeline.tasks[label_new] = task
+                for labeled_subset in tmp_pipeline.labeled_subsets.values():
+                    if label in labeled_subset.subset:
+                        labeled_subset.subset.remove(label)
+                        labeled_subset.subset.add(label_new)
+                for contract in tmp_pipeline.contracts:
+                    contract.contract = re.sub(
+                        rf"(?<![A-Za-z0-9_]){re.escape(label)}(?=[.])", label_new, contract.contract
+                    )
 
         if rename_errors:
             raise ValueError("; ".join(rename_errors))
-
-        # Handle labeled subsets being specified in the include or exclude
-        # list, adding or removing labels.
-        if self.include is not None:
-            subsets_in_include = tmp_pipeline.labeled_subsets.keys() & self.include
-            for label in subsets_in_include:
-                included_labels.update(tmp_pipeline.labeled_subsets[label].subset)
-
-        elif self.exclude is not None:
-            subsets_in_exclude = tmp_pipeline.labeled_subsets.keys() & self.exclude
-            for label in subsets_in_exclude:
-                included_labels.difference_update(tmp_pipeline.labeled_subsets[label].subset)
 
         if not self.importSteps:
             tmp_pipeline.steps = []

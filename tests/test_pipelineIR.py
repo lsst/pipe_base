@@ -217,6 +217,38 @@ class PipelineIRTestCase(unittest.TestCase):
             },
         )
 
+        # Test that renaming one of several included tasks keeps the others,
+        # and also changes the labeled subsets.
+        for include in ("[modA, modB]", "[modB, modA]", "sub1"):
+            pipeline_str = textwrap.dedent(
+                f"""
+            description: Test Pipeline
+            imports:
+                - location: $TESTDIR/pipelines/testPipeline5.yaml
+                  include: {include}
+                  rename:
+                    modA: modZ
+            """
+            )
+            with self.subTest(include=include):
+                pipeline = PipelineIR.from_string(pipeline_str)
+                self.assertEqual(set(pipeline.tasks.keys()), {"modZ", "modB"})
+                self.assertEqual(pipeline.labeled_subsets["sub1"].subset, {"modZ", "modB"})
+                self.assertEqual(pipeline.labeled_subsets["sub2"].subset, {"modZ"})
+
+        # Test that renaming a task also changes the contracts
+        pipeline_str = textwrap.dedent(
+            """
+        description: Test Pipeline
+        imports:
+            - location: $TESTDIR/pipelines/testPipeline1.yaml
+              rename:
+                modA: modZ
+        """
+        )
+        pipeline = PipelineIR.from_string(pipeline_str)
+        self.assertEqual(pipeline.contracts[0].contract, "modZ.b == modZ.c")
+
         # Test that renaming an excluded label works, although perhaps it
         # should emit a warning
         pipeline_str = textwrap.dedent(
