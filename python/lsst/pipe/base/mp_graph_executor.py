@@ -245,7 +245,7 @@ class _Job:
             else:
                 raise
         except InvalidQuantumError as exc:
-            _LOG.fatal("Invalid quantum error for %s (%s): %s", task_node.label, quantum.dataId)
+            _LOG.fatal("Invalid quantum error for %s (%s):", task_node.label, quantum.dataId)
             _LOG.fatal(exc, exc_info=True)
             report = QuantumReport.from_exception(
                 quantumId=quantum_id,

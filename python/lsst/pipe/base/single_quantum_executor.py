@@ -607,7 +607,8 @@ class SingleQuantumExecutor(QuantumExecutor):
             error: BaseException
             if caught.__cause__ is None:
                 _LOG.error(
-                    "Incorrect use of AnnotatedPartialOutputsError: no chained exception found.",
+                    "Task '%s' on quantum %s raised AnnotatedPartialOutputsError without a "
+                    "chained exception.",
                     task_node.label,
                     quantum.dataId,
                 )

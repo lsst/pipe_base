@@ -33,14 +33,23 @@ import unittest
 import uuid
 
 import lsst.pipe.base.automatic_connection_constants as acc
-from lsst.pipe.base import TaskMetadata
+from lsst.pipe.base import AnnotatedPartialOutputsError, TaskMetadata
 from lsst.pipe.base.gc_metrics import GcMetrics
 from lsst.pipe.base.log_capture import LogCapture, _ExecutionLogRecordsExtra
 from lsst.pipe.base.resource_usage import QuantumResourceUsage
 from lsst.pipe.base.single_quantum_executor import SingleQuantumExecutor
-from lsst.pipe.base.tests.mocks import DirectButlerRepo, InMemoryRepo
+from lsst.pipe.base.tests.mocks import DirectButlerRepo, DynamicTestPipelineTask, InMemoryRepo
 
 TESTDIR = os.path.abspath(os.path.dirname(__file__))
+
+
+class UnchainedPartialOutputsTask(DynamicTestPipelineTask):
+    """A test pipeline task that raises `AnnotatedPartialOutputsError` without
+    a chained exception.
+    """
+
+    def runQuantum(self, butlerQC, inputRefs, outputRefs) -> None:  # type: ignore[no-untyped-def]
+        raise AnnotatedPartialOutputsError("No cause.")
 
 
 class SingleQuantumExecutorTestCase(unittest.TestCase):
@@ -86,6 +95,22 @@ class SingleQuantumExecutorTestCase(unittest.TestCase):
         self.assertEqual(len(gc_metrics.end_count), 3)
         self.assertEqual(set(gc_metrics.start_stats), {"collections", "collected", "uncollectable"})
         self.assertEqual(set(gc_metrics.end_stats), {"collections", "collected", "uncollectable"})
+
+    def test_unchained_partial_outputs(self) -> None:
+        """An `AnnotatedPartialOutputsError` without a chained exception is
+        raised itself, and the log says so.
+        """
+        helper = InMemoryRepo("base.yaml")
+        self.enterContext(helper)
+        helper.add_task("a", task_class=UnchainedPartialOutputsTask)
+        qg = helper.make_quantum_graph()
+        qg.build_execution_quanta()
+        (info,) = qg.quantum_only_xgraph.nodes.values()
+        executor, _ = helper.make_single_quantum_executor()
+        with self.assertRaises(AnnotatedPartialOutputsError):
+            with self.assertLogs("lsst.pipe.base.single_quantum_executor", "ERROR") as cm:
+                executor.execute(info["pipeline_node"], info["quantum"])
+        self.assertIn("Task 'a' on quantum {", cm.output[0])
 
     def test_skip_existing_execute(self) -> None:
         """Run execute() method twice, with skip_existing_in."""
