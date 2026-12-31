@@ -136,6 +136,9 @@ class Writer:
             loop_wrapper=self.comms.periodically_check_for_cancel,
             log=self.comms.log,
         )
+        # Let go of the predicted quanta, so that the low-level writer can free
+        # each of them when its provenance is written.
+        del self.predicted
         self.comms.check_for_cancel()
         self.comms.log.info("Compressing and writing queued scan requests.")
         for request in self.pending_compression_training:
