@@ -549,6 +549,24 @@ class PredictedQuantumGraphTestCase(unittest.TestCase):
             )
             self.check_partial_read(narrow_qg, quanta)
 
+    def test_read_execution_quanta_imports(self) -> None:
+        """Test that `PredictedQuantumGraph.read_execution_quanta` imports and
+        configures only the tasks of the quanta that it reads.
+        """
+        components = self.builder.finish(attach_datastore_records=False)
+        quantum_id, quantum = next(iter(components.quantum_datasets.items()))
+        all_labels = {q.task_label for q in components.quantum_datasets.values()}
+        self.assertGreater(len(all_labels), 1)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            path = os.path.join(tmpdir, "new.qg")
+            components.write(path)
+            for quantum_ids, expected in (([quantum_id], {quantum.task_label}), (None, all_labels)):
+                with self.subTest(quantum_ids=quantum_ids):
+                    qg = PredictedQuantumGraph.read_execution_quanta(path, quantum_ids)
+                    imported = {node.label for node in qg.pipeline_graph.tasks.values() if node.is_imported}
+                    self.assertEqual(imported, expected)
+                    qg.build_execution_quanta()
+
     def test_shared_datasets(self) -> None:
         """Test that all quanta that use a dataset share its model."""
         components = self.builder.finish(attach_datastore_records=False)

@@ -1403,9 +1403,11 @@ class PipelineGraph:
             self._write_stream(cast(BinaryIO, stream))
 
     def _import_and_configure(
-        self, import_mode: TaskImportMode = TaskImportMode.REQUIRE_CONSISTENT_EDGES
+        self,
+        import_mode: TaskImportMode = TaskImportMode.REQUIRE_CONSISTENT_EDGES,
+        labels: Set[str] | None = None,
     ) -> None:
-        """Import the `PipelineTask` classes referenced by all task nodes and
+        """Import the `PipelineTask` classes referenced by task nodes and
         update those nodes accordingly.
 
         Parameters
@@ -1416,6 +1418,8 @@ class PipelineGraph:
             persisted with the graph.  Default is to check that they are the
             same.  This method does nothing if this is
             `TaskImportMode.DO_NOT_IMPORT`.
+        labels : `~collections.abc.Set` [ `str` ], optional
+            Labels of the tasks to import.  Default is all tasks.
 
         Raises
         ------
@@ -1452,7 +1456,7 @@ class PipelineGraph:
         updates: dict[str, TaskNode] = {}
         node_key: NodeKey
         for node_key, node_state in self._xgraph.nodes.items():
-            if node_key.node_type is NodeType.TASK:
+            if node_key.node_type is NodeType.TASK and (labels is None or node_key.name in labels):
                 task_node: TaskNode = node_state["instance"]
                 new_task_node = task_node._imported_and_configured(rebuild)
                 if new_task_node is not task_node:

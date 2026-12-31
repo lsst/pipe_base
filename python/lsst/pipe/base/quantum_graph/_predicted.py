@@ -1793,7 +1793,8 @@ class PredictedQuantumGraphComponents:
         -------
         components : `PredictedQuantumGraphComponents` ]
             Components for quantum graph that can build execution quanta for
-            all of the given IDs.
+            all of the given IDs.  Only the tasks of these quanta are imported
+            and configured.
         """
         uri = ResourcePath(uri)
         if uri.getExtension() == ".qgraph":
@@ -1806,8 +1807,14 @@ class PredictedQuantumGraphComponents:
             old_qg = QuantumGraph.loadUri(uri, nodes=quantum_ids)
             return PredictedQuantumGraphComponents.from_old_quantum_graph(old_qg)
 
-        with PredictedQuantumGraph.open(uri, page_size=page_size) as reader:
+        with PredictedQuantumGraph.open(
+            uri, page_size=page_size, import_mode=TaskImportMode.DO_NOT_IMPORT
+        ) as reader:
             reader.read_execution_quanta(quantum_ids)
+            reader.components.pipeline_graph._import_and_configure(
+                TaskImportMode.ASSUME_CONSISTENT_EDGES,
+                labels={quantum.task_label for quantum in reader.components.quantum_datasets.values()},
+            )
             return reader.components
 
     @classmethod
