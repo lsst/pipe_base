@@ -1682,9 +1682,8 @@ class PredictedQuantumGraphComponents:
         """Populate the `thin_graph` component from the `pipeline_graph`,
         `quantum_datasets` components (which must be complete).
         """
-        bipartite_xgraph = networkx.DiGraph()
         self.thin_graph.quanta = {task_label: [] for task_label in self.pipeline_graph.tasks}
-        graph_quantum_ids: list[uuid.UUID] = []
+        producers: dict[uuid.UUID, uuid.UUID] = {}
         for quantum_datasets in self.quantum_datasets.values():
             self.thin_graph.quanta[quantum_datasets.task_label].append(
                 PredictedThinQuantumModel.model_construct(
@@ -1692,15 +1691,22 @@ class PredictedQuantumGraphComponents:
                     data_coordinate=quantum_datasets.data_coordinate,
                 )
             )
-            for dataset in itertools.chain.from_iterable(quantum_datasets.inputs.values()):
-                bipartite_xgraph.add_edge(dataset.dataset_id, quantum_datasets.quantum_id)
             for dataset in itertools.chain.from_iterable(quantum_datasets.outputs.values()):
-                bipartite_xgraph.add_edge(quantum_datasets.quantum_id, dataset.dataset_id)
-            graph_quantum_ids.append(quantum_datasets.quantum_id)
-        quantum_only_xgraph: networkx.DiGraph = networkx.bipartite.projected_graph(
-            bipartite_xgraph, graph_quantum_ids
-        )
-        self.thin_graph.edges = list(quantum_only_xgraph.edges)
+                producers[dataset.dataset_id] = quantum_datasets.quantum_id
+        # A quantum can have several inputs from the same producer, and inputs
+        # without one.
+        edges: list[tuple[uuid.UUID, uuid.UUID]] = []
+        for quantum_datasets in self.quantum_datasets.values():
+            producer_ids = {
+                producers.get(dataset.dataset_id)
+                for dataset in itertools.chain.from_iterable(quantum_datasets.inputs.values())
+            }
+            edges.extend(
+                (producer_id, quantum_datasets.quantum_id)
+                for producer_id in producer_ids
+                if producer_id is not None
+            )
+        self.thin_graph.edges = edges
 
     def set_header_counts(self) -> None:
         """Populate the quantum and dataset counts in the header from the
