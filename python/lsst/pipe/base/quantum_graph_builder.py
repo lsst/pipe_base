@@ -768,13 +768,12 @@ class QuantumGraphBuilder(ABC):
             )
             skeleton.remove_task(task_node.label)
         if len(no_work_quanta) > len(remaining_quanta):
-            only_overall_inputs = self._get_task_inputs_if_overall_only(task_node)
-            self.log.warning(
-                "More than half of %s quanta had no work to do given available inputs.\n"
-                "A query constraint on one of %s may yield a much faster build.",
-                task_node.label,
-                only_overall_inputs,
-            )
+            message = "More than half of %s quanta had no work to do given available inputs."
+            args: list[Any] = [task_node.label]
+            if only_overall_inputs := self._get_task_inputs_if_overall_only(task_node):
+                message += "\nA query constraint on one of %s may yield a much faster build."
+                args.append(only_overall_inputs)
+            self.log.warning(message, *args)
 
     def _get_task_inputs_if_overall_only(self, task_node: TaskNode) -> list[str] | None:
         """If the given task consumes only overall-inputs, return their names.

@@ -236,6 +236,42 @@ class AllDimensionsQuantumGraphBuilderTestCase(unittest.TestCase):
         (quantum,) = components.quantum_datasets.values()
         self.assertEqual([dataset.dataset_id for dataset in quantum.inputs["bias"]], [refs[0].id])
 
+    def test_no_work_message(self) -> None:
+        """Test that the advice to use a query constraint is only given for a
+        task whose inputs can be constrained.
+        """
+        first = DynamicTestPipelineTaskConfig()
+        first.dimensions = ["visit", "detector"]
+        first.inputs["i1"] = DynamicConnectionConfig(dataset_type_name="d1", dimensions=["visit", "detector"])
+        first.outputs["o2"] = DynamicConnectionConfig(
+            dataset_type_name="d2", dimensions=["visit", "detector"]
+        )
+        # There are four detectors, so no quantum has enough inputs.
+        for name, input_name, advice in (("overall", "d1", True), ("intermediate", "d2", False)):
+            with self.subTest(name=name):
+                second = DynamicTestPipelineTaskConfig()
+                second.dimensions = ["visit"]
+                second.inputs["i"] = DynamicConnectionConfig(
+                    dataset_type_name=input_name, dimensions=["visit", "detector"], multiple=True, minimum=5
+                )
+                pipeline_graph = PipelineGraph(universe=self.butler.dimensions)
+                pipeline_graph.add_task("t1", DynamicTestPipelineTask, config=first)
+                pipeline_graph.add_task("t2", DynamicTestPipelineTask, config=second)
+                pipeline_graph.resolve(self.butler.registry)
+                if name == "overall":
+                    self._insert_overall_inputs(pipeline_graph)
+                builder = AllDimensionsQuantumGraphBuilder(
+                    pipeline_graph,
+                    self.butler,
+                    input_collections=["c1"],
+                    output_run="c2",
+                )
+                with self.assertLogs("lsst.pipe.base", level=logging.WARNING) as cm:
+                    builder.finish(attach_datastore_records=False)
+                (message,) = [m for m in cm.output if "More than half of t2 quanta" in m]
+                self.assertEqual("A query constraint on one of ['d1']" in message, advice)
+                self.assertNotIn("None", message)
+
     def test_patch_to_hpx_to_global(self) -> None:
         """Test building a QG with patch inputs and a hierarchy of healpix
         outputs and a final global step.
