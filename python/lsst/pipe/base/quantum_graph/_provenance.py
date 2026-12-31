@@ -1453,7 +1453,9 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         if include_data_ids:
             dimensions = self.pipeline_graph.tasks[task_label].dimensions
             for dimension_name in dimensions.data_coordinate_keys:
-                dtype = np.dtype(self.pipeline_graph.universe.dimensions[dimension_name].primary_key.pytype)
+                dtype: np.dtype = np.dtype(
+                    self.pipeline_graph.universe.dimensions[dimension_name].primary_key.pytype
+                )
                 dtype_terms.append((dimension_name, dtype))
         fields = QuantumResourceUsage.get_numpy_fields()
         dtype_terms.extend(fields.items())
