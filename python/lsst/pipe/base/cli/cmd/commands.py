@@ -324,7 +324,7 @@ def ingest_graph(
     type=click.Choice(QuantumAttemptStatus),
     help=(
         "Additional quantum state to include in the status report and data ID tables "
-        "(FAILED, ABORTED, and ABORTED_SUCCESS are included by default)."
+        "(FAILED, UNKNOWN, ABORTED, and ABORTED_SUCCESS are included by default)."
     ),
 )
 @click.option(
@@ -400,6 +400,7 @@ def provenance_report(
 
     states = set(state)
     states.add(QuantumAttemptStatus.FAILED)
+    states.add(QuantumAttemptStatus.UNKNOWN)
     states.add(QuantumAttemptStatus.ABORTED)
     states.add(QuantumAttemptStatus.ABORTED_SUCCESS)
     for state_name in no_state:

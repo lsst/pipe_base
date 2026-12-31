@@ -1474,6 +1474,7 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         self,
         states: Iterable[QuantumAttemptStatus] = (
             QuantumAttemptStatus.FAILED,
+            QuantumAttemptStatus.UNKNOWN,
             QuantumAttemptStatus.ABORTED,
             QuantumAttemptStatus.ABORTED_SUCCESS,
         ),
@@ -1568,6 +1569,7 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         self,
         states: Iterable[QuantumAttemptStatus] = (
             QuantumAttemptStatus.FAILED,
+            QuantumAttemptStatus.UNKNOWN,
             QuantumAttemptStatus.ABORTED,
             QuantumAttemptStatus.ABORTED_SUCCESS,
         ),
@@ -2426,8 +2428,6 @@ class ProvenanceQuantumScanModels:
                 # at a very unlucky time (in between those two writes), or
                 # something even weirder happened.
                 self.attempts[-1].status = QuantumAttemptStatus.ABORTED_SUCCESS
-            else:
-                self.attempts[-1].status = QuantumAttemptStatus.FAILED
         if len(self.metadata.attempts) < len(self.attempts):
             # Metadata missing usually just means a failure.  In any case, the
             # status will already be correct, either because it was set to a
