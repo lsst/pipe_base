@@ -1504,9 +1504,13 @@ class QuantumProvenanceGraph:
                 continue
             for n, ref in enumerate(refs):
                 dataset_key = DatasetKey(ref.datasetType.name, ref.dataId.required_values)
-                dataset_info = self.get_dataset_info(dataset_key)
-                dataset_run = dataset_info["runs"][output_run]  # dataset run (singular)
-                dataset_run.produced = True
+                # The output run can also have datasets from quanta that are
+                # not in the given graphs, if several graphs were executed in
+                # it.
+                if dataset_key in self._xgraph:
+                    dataset_runs = self.get_dataset_info(dataset_key)["runs"]
+                    if (dataset_run := dataset_runs.get(output_run)) is not None:
+                        dataset_run.produced = True
                 status_log.log(
                     "Updated status for %s of %s datasets of %s of %s types.",
                     n + 1,
@@ -1891,8 +1895,10 @@ class QuantumProvenanceGraph:
                 # graphs given.
                 except KeyError:
                     continue
-                # queryable datasets are `visible`.
-                dataset_info["runs"][ref.run].visible = True
+                # queryable datasets are `visible`; ignore those from runs of
+                # other graphs.
+                if (dataset_run := dataset_info["runs"].get(ref.run)) is not None:
+                    dataset_run.visible = True
                 status_log.log(
                     "Updated visibility for %s of %s datasets of type %s of %s.",
                     n + 1,

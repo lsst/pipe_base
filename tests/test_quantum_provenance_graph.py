@@ -32,6 +32,7 @@ import unittest
 import uuid
 
 import lsst.utils.logging
+from lsst.pipe.base.all_dimensions_quantum_graph_builder import AllDimensionsQuantumGraphBuilder
 from lsst.pipe.base.quantum_provenance_graph import (
     CursedDatasetSummary,
     DatasetTypeSummary,
@@ -42,7 +43,9 @@ from lsst.pipe.base.quantum_provenance_graph import (
     TaskSummary,
     UnsuccessfulQuantumSummary,
 )
+from lsst.pipe.base.single_quantum_executor import SingleQuantumExecutor
 from lsst.pipe.base.tests import simpleQGraph
+from lsst.pipe.base.tests.mocks import DirectButlerRepo
 from lsst.utils.tests import temporaryDirectory
 
 expected_mock_datasets = [
@@ -135,6 +138,45 @@ class QuantumProvenanceGraphTestCase(unittest.TestCase):
                         self.assertEqual(dataset_type_summary.producer, "task3")
                     case name if name in ["add_dataset5", "add2_dataset5", "task4_metadata", "task4_log"]:
                         self.assertEqual(dataset_type_summary.producer, "task4")
+
+    def test_several_graphs_in_one_run(self) -> None:
+        """Test reports on graphs that share their output run with other
+        graphs.
+        """
+        with DirectButlerRepo.make_temporary("base.yaml") as (helper, _):
+            helper.add_task("a", dimensions=["detector"])
+            # This inserts the inputs and registers the output dataset types.
+            helper.make_quantum_graph_builder()
+            graphs = [
+                AllDimensionsQuantumGraphBuilder(
+                    helper.pipeline_graph,
+                    helper.butler,
+                    where=f"instrument='Cam1' AND detector IN ({detectors})",
+                    input_collections=[helper.input_chain],
+                    output_run="run",
+                )
+                .finish()
+                .assemble()
+                for detectors in ("1, 2", "3", "4")
+            ]
+            helper.butler.collections.register("run")
+            executor = SingleQuantumExecutor(butler=helper.butler.clone(run="run"))
+            for graph in graphs[:2]:
+                graph.build_execution_quanta()
+                for quantum_id, info in graph.quantum_only_xgraph.nodes.items():
+                    executor.execute(info["pipeline_node"], info["quantum"], quantum_id)
+            old_graphs = [graph.to_old_quantum_graph() for graph in graphs]
+            for selection, n_successful, n_expected in (
+                (old_graphs[:1], 2, 2),
+                (old_graphs[1:2], 1, 1),
+                (old_graphs[:2], 3, 3),
+                (old_graphs, 3, 4),
+            ):
+                qpg = QuantumProvenanceGraph(helper.butler, selection, use_qbb=False)
+                summary = qpg.to_summary(helper.butler)
+                self.assertEqual(summary.tasks["a"].n_successful, n_successful)
+                self.assertEqual(summary.tasks["a"].n_expected, n_expected)
+                self.assertEqual(summary.datasets["a_log"].n_visible, n_successful)
 
     def test_aggregate_reports(self) -> None:
         """Test aggregating reports from the `QuantumProvenanceGraph.`"""
