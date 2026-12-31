@@ -34,7 +34,7 @@ import lsst.utils.tests
 from lsst.daf.butler import DatasetRef, DatasetType, MissingDatasetTypeError
 from lsst.pipe.base.caching_limited_butler import CachingLimitedButler
 from lsst.pipe.base.tests.in_memory_limited_butler import InMemoryLimitedButler
-from lsst.pipe.base.tests.mocks import InMemoryRepo, MockDataset
+from lsst.pipe.base.tests.mocks import DynamicConnectionConfig, InMemoryRepo, MockDataset, get_mock_name
 
 TESTDIR = os.path.abspath(os.path.dirname(__file__))
 
@@ -64,6 +64,25 @@ class CachingLimitedButlerTestCase(unittest.TestCase):
         self.assertIsNotNone(mock_dataset)
         with caching_butler.record_metrics() as metrics:
             caching_butler.get(refs[0])
+            self.assertEqual(metrics.n_get, 1)
+
+    def test_storage_class_conversion(self):
+        """A dataset that was converted for one reader is not converted again
+        for the next one.
+        """
+        helper = InMemoryRepo("base.yaml")
+        self.enterContext(helper)
+        helper.add_task(
+            inputs={"i": DynamicConnectionConfig(dataset_type_name="table", storage_class="ArrowAstropy")}
+        )
+        (ref,) = helper.insert_datasets("table")
+        caching_butler = CachingLimitedButler(helper.make_limited_butler(), cache_on_get={"table"})
+        data_frame = caching_butler.get(ref, storageClass=get_mock_name("DataFrame"))
+        self.assertEqual(data_frame.storage_class, get_mock_name("DataFrame"))
+        self.assertIsNotNone(data_frame.converted_from)
+        with caching_butler.record_metrics() as metrics:
+            for _ in range(2):
+                self.assertIsNone(caching_butler.get(ref).converted_from)
             self.assertEqual(metrics.n_get, 1)
 
     def _make_flat_like_datasets(self) -> tuple[list[DatasetRef], InMemoryLimitedButler]:
