@@ -454,7 +454,9 @@ class BaseQuantumGraphWriter:
         if uri.isLocal:
             os.makedirs(uri.dirname().ospath, exist_ok=True)
         cdict = zstandard.ZstdCompressionDict(cdict_data) if cdict_data is not None else None
-        compressor = zstandard.ZstdCompressor(level=zstd_level, dict_data=cdict)
+        # Blocks can be read by themselves, without the checksums of the zip
+        # file, so they need their own.
+        compressor = zstandard.ZstdCompressor(level=zstd_level, dict_data=cdict, write_checksum=True)
         with uri.open(mode="wb") as stream:
             with zipfile.ZipFile(stream, mode="w", compression=zipfile.ZIP_STORED) as zf:
                 self = cls(zf, compressor, address_writer, header.int_size)

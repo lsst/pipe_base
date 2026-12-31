@@ -172,7 +172,9 @@ class Scanner(AbstractContextManager):
         for quantum_id in self.comms.poll():
             if self.compressor is None and (cdict_data := self.comms.get_compression_dict()) is not None:
                 self.compressor = zstandard.ZstdCompressor(
-                    self.comms.config.zstd_level, zstandard.ZstdCompressionDict(cdict_data)
+                    self.comms.config.zstd_level,
+                    zstandard.ZstdCompressionDict(cdict_data),
+                    write_checksum=True,
                 )
             self.scan_quantum(quantum_id)
 
