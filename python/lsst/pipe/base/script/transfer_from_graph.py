@@ -124,7 +124,7 @@ def transfer_from_graph(
             count += len(transferred)
 
         # If asked to do so, update output chain definition.
-        if update_output_chain and (metadata := qgraph.metadata) is not None:
+        if update_output_chain and not dry_run and (metadata := qgraph.metadata) is not None:
             # These are defined in CmdLineFwk.
             output_run = metadata.get("output_run")
             output = metadata.get("output")
