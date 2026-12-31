@@ -1,3 +1,6 @@
 Sped up reads of single logs and metadata datasets from ingested provenance quantum graphs, and of single quanta from predicted quantum graphs, by searching address files without parsing each row.
 Sped up ``pipetask report`` for tasks with many quanta.
 Reduced the memory that ``butler aggregate-graph`` needs to write a provenance graph.
+Joined the dataset types that constrain the initial query of a quantum graph build in a fixed order, with those last that have a dimension few others have.
+The order changed from one process to the next, and most orders made the query extremely slow on PostgreSQL for steps with inputs for exposures and for visits.
+Reduced the time and the memory for building a quantum graph by freeing the graph skeleton early and sharing objects between edges and quanta.

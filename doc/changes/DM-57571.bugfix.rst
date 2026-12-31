@@ -7,3 +7,9 @@ Fixed several problems in the recording of provenance:
 * A task whose constructor or input check fails no longer stops an execution that records provenance, and the exit codes of exceptions from constructors are kept.
 * Logs that are streamed to a file keep the information about earlier attempts and earlier quanta.
 * The report on a run that was extended by a second graph no longer fails with a ``KeyError``.
+
+Fixed several problems in quantum graph generation:
+
+* Quantum graph files now have a checksum for each compressed block, so a damaged block raises an exception instead of being read as other content.
+* Calibration datasets for tasks that override ``getTemporalBoundsConnections`` are looked up with the timespan of those bounds.
+* The advice to use a dataset query constraint is no longer given for tasks whose inputs are made by the same pipeline.
