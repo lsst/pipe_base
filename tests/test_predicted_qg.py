@@ -33,6 +33,7 @@ import subprocess
 import tempfile
 import unittest
 import uuid
+import zipfile
 from io import StringIO
 
 import lsst.utils.tests
@@ -547,6 +548,70 @@ class PredictedQuantumGraphTestCase(unittest.TestCase):
                 page_size=four_row_page_size,
             )
             self.check_partial_read(narrow_qg, quanta)
+
+    def test_read_execution_quanta_imports(self) -> None:
+        """Test that `PredictedQuantumGraph.read_execution_quanta` imports and
+        configures only the tasks of the quanta that it reads.
+        """
+        components = self.builder.finish(attach_datastore_records=False)
+        quantum_id, quantum = next(iter(components.quantum_datasets.items()))
+        all_labels = {q.task_label for q in components.quantum_datasets.values()}
+        self.assertGreater(len(all_labels), 1)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            path = os.path.join(tmpdir, "new.qg")
+            components.write(path)
+            for quantum_ids, expected in (([quantum_id], {quantum.task_label}), (None, all_labels)):
+                with self.subTest(quantum_ids=quantum_ids):
+                    qg = PredictedQuantumGraph.read_execution_quanta(path, quantum_ids)
+                    imported = {node.label for node in qg.pipeline_graph.tasks.values() if node.is_imported}
+                    self.assertEqual(imported, expected)
+                    qg.build_execution_quanta()
+
+    def test_shared_datasets(self) -> None:
+        """Test that all quanta that use a dataset share its model."""
+        components = self.builder.finish(attach_datastore_records=False)
+        models: dict[uuid.UUID, set[int]] = {}
+        n_edges = 0
+        for quantum in components.quantum_datasets.values():
+            for datasets in itertools.chain(quantum.inputs.values(), quantum.outputs.values()):
+                for dataset in datasets:
+                    models.setdefault(dataset.dataset_id, set()).add(id(dataset))
+                    n_edges += 1
+        self.assertGreater(n_edges, len(models))
+        self.assertEqual({len(ids) for ids in models.values()}, {1})
+
+    def test_damaged_file(self) -> None:
+        """Test that a changed bit in the block of a quantum is noticed, also
+        when only that quantum is read.
+        """
+        components = self.builder.finish(attach_datastore_records=False)
+        quantum_ids = list(components.quantum_datasets)[:1]
+        expected = components.quantum_datasets[quantum_ids[0]].model_dump_json()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            path = os.path.join(tmpdir, "new.qg")
+            components.write(path)
+            with zipfile.ZipFile(path) as zf:
+                blocks = zf.read("quantum_datasets.mb")
+            with open(path, "rb") as stream:
+                original = stream.read()
+            start = original.index(blocks)
+            n_noticed = 0
+            for position in range(start, start + len(blocks), 11):
+                damaged = bytearray(original)
+                damaged[position] ^= 1
+                with open(path, "wb") as stream:
+                    stream.write(damaged)
+                with PredictedQuantumGraph.open(path) as reader:
+                    try:
+                        reader.read_quantum_datasets(quantum_ids)
+                    except Exception:
+                        n_noticed += 1
+                        continue
+                    # The bit was in the block of another quantum.
+                    self.assertEqual(
+                        reader.components.quantum_datasets[quantum_ids[0]].model_dump_json(), expected
+                    )
+            self.assertGreater(n_noticed, 0)
 
     def test_no_compression_dict(self) -> None:
         """Test saving a `PredictedQuantumGraphComponents` and reading it back

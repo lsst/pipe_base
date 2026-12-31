@@ -39,6 +39,7 @@ __all__ = (
     "MultiblockWriter",
 )
 
+import bisect
 import dataclasses
 import logging
 import tempfile
@@ -279,32 +280,14 @@ class AddressPage:
     n_rows: int
     """Number of rows in this page."""
 
-    read: bool = False
-    """Whether this page has already been read."""
+    data: bytes | None = None
+    """Raw bytes of all rows in this page, or `None` if it has not been read.
+    """
 
     @property
     def end(self) -> int:
         """One past the last row index in this page."""
         return self.begin + self.n_rows
-
-
-@dataclasses.dataclass
-class PageBounds:
-    """A page index and the UUID interval that page covers."""
-
-    page_index: int
-    """Index into the page array."""
-
-    uuid_int_begin: UUID_int
-    """Integer representation of the smallest UUID in this page."""
-
-    uuid_int_end: UUID_int
-    """One larger than the integer representation of the largest UUID in this
-    page.
-    """
-
-    def __str__(self) -> str:
-        return f"{self.page_index} [{self.uuid_int_begin:x}:{self.uuid_int_end:x}]"
 
 
 @dataclasses.dataclass
@@ -327,15 +310,12 @@ class AddressReader:
     """Number of addresses in each page."""
 
     rows: dict[uuid.UUID, AddressRow] = dataclasses.field(default_factory=dict)
-    """Rows that have already been read."""
+    """Rows that have already been interpreted."""
 
     pages: list[AddressPage] = dataclasses.field(default_factory=list)
-    """Descriptions of the file offsets and integer row indexes of pages and
-    flags for whether they have been read already.
+    """Descriptions of the file offsets and integer row indexes of pages, and
+    the raw bytes of those that have been read already.
     """
-
-    page_bounds: dict[int, PageBounds] = dataclasses.field(default_factory=dict)
-    """Mapping from page index to page boundary information."""
 
     @classmethod
     def from_stream(
@@ -487,22 +467,13 @@ class AddressReader:
         rows : `dict` [ `uuid.UUID`, `AddressRow` ]
             Mapping of loaded address rows, keyed by UUID.
         """
-        # Skip any pages from the beginning that have already been read; this
-        # nicely handles both the case where we already read everything (or
-        # there was nothing to read) while giving us a page with a file offset
-        # to start from.
-        for page in self.pages:
-            if not page.read:
-                break
-        else:
+        if len(self.rows) == self.n_rows:
             return self.rows
-        # Read the entire rest of the file into memory.
-        self.stream.seek(page.file_offset)
-        data = self.stream.read()
-        buffer = BytesIO(data)
-        # Shortcut out if we've already read everything, but don't bother
-        # optimizing previous partial reads.
-        while len(self.rows) < self.n_rows:
+        # Read the entire file into memory; don't bother optimizing previous
+        # partial reads.
+        self.stream.seek(self.pages[0].file_offset)
+        buffer = BytesIO(self.stream.read())
+        for _ in range(self.n_rows):
             self._read_row(buffer)
         # Delete all pages; they don't matter anymore, and that's easier than
         # updating them to reflect the reads we've done.
@@ -527,43 +498,46 @@ class AddressReader:
         if self.n_rows == 0 or not self.pages:
             raise LookupError(f"Address for {key} not found.")
 
-        # Use a binary search to find the page containing the target UUID.
+        # Rows are sorted by UUID and all have the same size, and the bytes of
+        # UUIDs sort like their integer values.  This allows a binary search
+        # for the page containing the target UUID and then for the row in that
+        # page, without interpreting any other rows.
+        target = key.bytes
+        row_size = self.row_size
         left = 0
         right = len(self.pages) - 1
         while left <= right:
             mid = left + ((right - left) // 2)
-            self._read_page(mid)
-            if (row := self.rows.get(key)) is not None:
-                return row
-            bounds = self.page_bounds[mid]
-            if key.int < bounds.uuid_int_begin:
+            data = self._read_page(mid)
+            last_row_offset = len(data) - row_size
+            if target < data[:16]:
                 right = mid - 1
-            elif key.int > bounds.uuid_int_end:
+            elif target > data[last_row_offset : last_row_offset + 16]:
                 left = mid + 1
             else:
+                n = bisect.bisect_left(
+                    range(self.pages[mid].n_rows),
+                    target,
+                    key=lambda i: data[i * row_size : i * row_size + 16],
+                )
+                row_data = data[n * row_size : (n + 1) * row_size]
+                if row_data[:16] == target:
+                    return self._read_row(BytesIO(row_data))
                 # Should have been on this page, but it wasn't.
-                raise LookupError(f"Address for {key} not found.")
+                break
 
-        # Ran out of pages to search.
         raise LookupError(f"Address for {key} not found.")
 
-    def _read_page(self, page_index: int, page_stream: BytesIO | None = None) -> bool:
+    def _read_page(self, page_index: int) -> bytes:
         page = self.pages[page_index]
-        if page.read:
-            return False
-        if page_stream is None:
+        if page.data is None:
             self.stream.seek(page.file_offset)
-            page_stream = BytesIO(self.stream.read(page.n_rows * self.row_size))
-        row = self._read_row(page_stream)
-        uuid_int_begin = row.key.int
-        for _ in range(1, page.n_rows):
-            row = self._read_row(page_stream)
-        uuid_int_end = row.key.int + 1  # Python's loop scoping rules are actually useful here!
-        page.read = True
-        bounds = PageBounds(page_index=page_index, uuid_int_begin=uuid_int_begin, uuid_int_end=uuid_int_end)
-        self.page_bounds[page_index] = bounds
-        _LOG.debug("Read page %s with rows [%s:%s].", bounds, page.begin, page.end)
-        return True
+            data = self.stream.read(page.n_rows * self.row_size)
+            if len(data) != page.n_rows * self.row_size:
+                raise InvalidQuantumGraphFileError("Address file unexpectedly truncated.")
+            page.data = data
+            _LOG.debug("Read page %s with rows [%s:%s].", page_index, page.begin, page.end)
+        return page.data
 
     def _read_row(self, page_stream: BytesIO) -> AddressRow:
         row = AddressRow.read(page_stream, self.n_addresses, self.int_size)

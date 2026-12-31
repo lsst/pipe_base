@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import unittest
+import unittest.mock
 import uuid
 
 import networkx
@@ -141,3 +142,21 @@ class GraphWalkerTestCase(unittest.TestCase):
             walker.finish(n)
         with self.assertRaises(StopIteration):
             next(walker)
+
+    def test_many_predecessors(self) -> None:
+        """Test that a node is unblocked by the last of its predecessors, in
+        any order, without a search through all of them for each one.
+        """
+        xgraph = networkx.DiGraph()
+        xgraph.add_edges_from((n, "gather") for n in range(10))
+        for order in (range(10), reversed(range(10))):
+            walker = GraphWalker(xgraph.copy())
+            self.assertEqual(next(walker), frozenset(range(10)))
+            with unittest.mock.patch.object(networkx.DiGraph, "predecessors") as predecessors:
+                for n in order:
+                    self.assertFalse(next(walker))
+                    walker.finish(n)
+                self.assertEqual(next(walker), {"gather"})
+            predecessors.assert_not_called()
+            walker.finish("gather")
+            self.assertRaises(StopIteration, next, walker)

@@ -1204,11 +1204,11 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
             with exit_stack:
                 if quanta is None:
                     reader.read_quanta()
-                elif not quanta:
+                else:
                     reader.read_quanta(quanta)
                 if datasets is None:
                     reader.read_datasets()
-                elif not datasets:
+                else:
                     reader.read_datasets(datasets)
                 yield reader.graph, None
 
@@ -1453,7 +1453,9 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         if include_data_ids:
             dimensions = self.pipeline_graph.tasks[task_label].dimensions
             for dimension_name in dimensions.data_coordinate_keys:
-                dtype = np.dtype(self.pipeline_graph.universe.dimensions[dimension_name].primary_key.pytype)
+                dtype: np.dtype = np.dtype(
+                    self.pipeline_graph.universe.dimensions[dimension_name].primary_key.pytype
+                )
                 dtype_terms.append((dimension_name, dtype))
         fields = QuantumResourceUsage.get_numpy_fields()
         dtype_terms.extend(fields.items())
@@ -1474,6 +1476,7 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         self,
         states: Iterable[QuantumAttemptStatus] = (
             QuantumAttemptStatus.FAILED,
+            QuantumAttemptStatus.UNKNOWN,
             QuantumAttemptStatus.ABORTED,
             QuantumAttemptStatus.ABORTED_SUCCESS,
         ),
@@ -1568,6 +1571,7 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
         self,
         states: Iterable[QuantumAttemptStatus] = (
             QuantumAttemptStatus.FAILED,
+            QuantumAttemptStatus.UNKNOWN,
             QuantumAttemptStatus.ABORTED,
             QuantumAttemptStatus.ABORTED_SUCCESS,
         ),
@@ -2013,7 +2017,7 @@ class ProvenanceQuantumGraphWriter:
         )
         self._base_writer.address_writer.addresses[QUANTUM_ADDRESS_INDEX] = self._quantum_writer.addresses
         self._init_predicted_quanta(predicted)
-        self._populate_xgraph_and_inputs(loop_wrapper)
+        self._populate_consumers_and_inputs(loop_wrapper)
         self._existing_init_outputs: set[uuid.UUID] = set()
 
     def _init_predicted_quanta(
@@ -2029,8 +2033,8 @@ class ProvenanceQuantumGraphWriter:
             self._predicted_quanta.update(predicted.quantum_datasets)
         self._predicted_quanta.update({q.quantum_id: q for q in self._predicted_init_quanta})
 
-    def _populate_xgraph_and_inputs(self, loop_wrapper: LoopWrapper = pass_through) -> None:
-        self._xgraph = networkx.DiGraph()
+    def _populate_consumers_and_inputs(self, loop_wrapper: LoopWrapper = pass_through) -> None:
+        self._consumers: dict[uuid.UUID, list[uuid.UUID]] = {}
         self._overall_inputs: dict[uuid.UUID, PredictedDatasetModel] = {}
         output_dataset_ids: set[uuid.UUID] = set()
         for predicted_quantum in loop_wrapper(self._predicted_quanta.values()):
@@ -2043,11 +2047,12 @@ class ProvenanceQuantumGraphWriter:
                 # Skip the 'packages' producer quantum.
                 continue
             for predicted_input in itertools.chain.from_iterable(predicted_quantum.inputs.values()):
-                self._xgraph.add_edge(predicted_input.dataset_id, predicted_quantum.quantum_id)
+                consumers = self._consumers.setdefault(predicted_input.dataset_id, [])
+                if not consumers or consumers[-1] != predicted_quantum.quantum_id:
+                    # A quantum can use a dataset for more than one connection.
+                    consumers.append(predicted_quantum.quantum_id)
                 if predicted_input.dataset_id not in output_dataset_ids:
                     self._overall_inputs.setdefault(predicted_input.dataset_id, predicted_input)
-            for predicted_output in itertools.chain.from_iterable(predicted_quantum.outputs.values()):
-                self._xgraph.add_edge(predicted_quantum.quantum_id, predicted_output.dataset_id)
 
     @property
     def compressor(self) -> Compressor:
@@ -2077,7 +2082,7 @@ class ProvenanceQuantumGraphWriter:
                     ProvenanceDatasetModel.from_predicted(
                         predicted_input,
                         producer=None,
-                        consumers=self._xgraph.successors(predicted_input.dataset_id),
+                        consumers=self._consumers.get(predicted_input.dataset_id, ()),
                     ),
                     self.compressor,
                 )
@@ -2100,7 +2105,7 @@ class ProvenanceQuantumGraphWriter:
                 provenance_output = ProvenanceDatasetModel.from_predicted(
                     predicted_output,
                     producer=predicted_init_quantum.quantum_id,
-                    consumers=self._xgraph.successors(predicted_output.dataset_id),
+                    consumers=self._consumers.get(predicted_output.dataset_id, ()),
                 )
                 provenance_output.produced = assume_existence or (
                     provenance_output.dataset_id in self._existing_init_outputs
@@ -2124,11 +2129,21 @@ class ProvenanceQuantumGraphWriter:
             Task metadata.
         logs : `lsst.daf.butler.logging.ButlerLogRecords` or `None`
             Task logs.
+
+        Notes
+        -----
+        If execution failed before the task ran, there is no record of the
+        datasets it wrote, and all outputs without information about their
+        existence are considered not produced.
         """
         predicted_quantum = self._predicted_quanta[quantum_id]
         provenance_models = ProvenanceQuantumScanModels.from_metadata_and_logs(
             predicted_quantum, metadata, logs, incomplete=False
         )
+        last_attempt = provenance_models.attempts[-1]
+        if last_attempt.status is QuantumAttemptStatus.FAILED and last_attempt.exception is not None:
+            for predicted_output in itertools.chain.from_iterable(predicted_quantum.outputs.values()):
+                provenance_models.output_existence.setdefault(predicted_output.dataset_id, False)
         scan_data = provenance_models.to_scan_data(predicted_quantum, compressor=self.compressor)
         self.write_scan_data(scan_data)
 
@@ -2165,7 +2180,7 @@ class ProvenanceQuantumGraphWriter:
             provenance_output = ProvenanceDatasetModel.from_predicted(
                 predicted_output,
                 producer=predicted_quantum.quantum_id,
-                consumers=self._xgraph.successors(predicted_output.dataset_id),
+                consumers=self._consumers.get(predicted_output.dataset_id, ()),
             )
             provenance_output.produced = provenance_output.dataset_id in scan_data.existing_outputs
             outputs[provenance_output.dataset_id] = self.compressor.compress(
@@ -2426,8 +2441,6 @@ class ProvenanceQuantumScanModels:
                 # at a very unlucky time (in between those two writes), or
                 # something even weirder happened.
                 self.attempts[-1].status = QuantumAttemptStatus.ABORTED_SUCCESS
-            else:
-                self.attempts[-1].status = QuantumAttemptStatus.FAILED
         if len(self.metadata.attempts) < len(self.attempts):
             # Metadata missing usually just means a failure.  In any case, the
             # status will already be correct, either because it was set to a

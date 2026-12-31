@@ -27,6 +27,7 @@
 
 """Simple unit test for Pipeline."""
 
+import math
 import os
 import pickle
 import textwrap
@@ -178,6 +179,75 @@ class PipelineTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             pipeline.addConfigPython("parameters", "fakePythonString")
 
+    def test_parameter_types(self):
+        """Test that a parameter that is overridden by a string has the type
+        that it has in the pipeline, also in python blocks.
+        """
+        pipeline_str = textwrap.dedent(
+            """
+            description: Test Pipeline
+            parameters:
+               flag: true
+               number: 5
+               text: "5"
+            tasks:
+              add:
+                class: test_pipeline.AddTask
+                config:
+                  python: |
+                    config.addend = parameters.number if parameters.flag else -parameters.number
+                    config.connections.in_tmpl = parameters.text
+        """
+        )
+        pipeline = Pipeline.fromString(pipeline_str)
+        pipeline.addConfigOverride("parameters", "flag", "False")
+        pipeline.addConfigOverride("parameters", "number", "14")
+        pipeline.addConfigOverride("parameters", "text", "14")
+        config = pipeline.to_graph().tasks["add"].config
+        self.assertEqual(config.addend, -14)
+        self.assertEqual(config.connections.in_tmpl, "14")
+        with self.assertRaisesRegex(ValueError, "must be true or false"):
+            pipeline.addConfigOverride("parameters", "flag", "off course")
+
+    def test_parameter_conversion(self) -> None:
+        """Test the conversion of strings for each type of parameter."""
+        pipeline = Pipeline.fromString(
+            textwrap.dedent(
+                """
+                description: Test Pipeline
+                parameters:
+                  integer: 5
+                  number: 1.5
+                  items: [1, 2]
+                  unset: null
+                tasks:
+                  add: test_pipeline.AddTask
+                """
+            )
+        )
+        for key, value, expected in (
+            ("integer", "-7", -7),
+            ("integer", "2.5", 2.5),
+            ("number", "3", 3),
+            ("number", "1e-5", 1e-5),
+            ("number", "1e3", 1000.0),
+            ("number", "null", None),
+            # What is not a number stays a string.
+            ("integer", "", ""),
+            ("integer", "12:30:00", "12:30:00"),
+            ("integer", "2025-01-01", "2025-01-01"),
+            ("items", "[3, 4]", [3, 4]),
+            # The type of this parameter is not known.
+            ("unset", "False", "False"),
+        ):
+            with self.subTest(key=key, value=value):
+                converted = pipeline._parse_parameter(key, value)
+                self.assertEqual(converted, expected)
+                self.assertIs(type(converted), type(expected))
+        self.assertTrue(math.isnan(pipeline._parse_parameter("number", "nan")))
+        with self.assertRaisesRegex(ValueError, "'items'.*not valid YAML"):
+            pipeline.addConfigOverride("parameters", "items", "[3, 4")
+
     def testSerialization(self):
         pipeline = makeSimplePipeline(2)
         dump = str(pipeline)
@@ -204,6 +274,27 @@ class PipelineTestCase(unittest.TestCase):
         pipeline = Pipeline.fromString(pipeline_str)
         pipeline_graph = pipeline.to_graph()
         self.assertEqual(list(pipeline_graph.steps), ["step1"])
+        # Steps are kept when the pipeline is written.
+        roundtripped = Pipeline.fromString(str(pipeline))
+        self.assertEqual(roundtripped, pipeline)
+        self.assertEqual(list(roundtripped.to_graph().steps), ["step1"])
+        without_steps = Pipeline.fromString(pipeline_str.partition("steps:")[0])
+        self.assertNotEqual(without_steps._pipelineIR, pipeline._pipelineIR)
+
+        # A step without its subset could not be read again.
+        pipeline.removeLabeledSubset("step1")
+        self.assertEqual(Pipeline.fromString(str(pipeline)), pipeline)
+        self.assertEqual(list(pipeline.to_graph().steps), [])
+
+    def test_remove_task_in_subset(self) -> None:
+        """Test that a pipeline can be written and read after a task that is in
+        a labeled subset has been removed.
+        """
+        pipeline = makeSimplePipeline(2)
+        pipeline.addLabeledSubset("both", "Both tasks.", {"task0", "task1"})
+        pipeline.removeTask("task1")
+        self.assertEqual(pipeline.subsets["both"], {"task0"})
+        self.assertEqual(Pipeline.fromString(str(pipeline)), pipeline)
 
     def test_excluded_steps(self) -> None:
         """Test that a step that is modified on import to contain no tasks is

@@ -1682,9 +1682,8 @@ class PredictedQuantumGraphComponents:
         """Populate the `thin_graph` component from the `pipeline_graph`,
         `quantum_datasets` components (which must be complete).
         """
-        bipartite_xgraph = networkx.DiGraph()
         self.thin_graph.quanta = {task_label: [] for task_label in self.pipeline_graph.tasks}
-        graph_quantum_ids: list[uuid.UUID] = []
+        producers: dict[uuid.UUID, uuid.UUID] = {}
         for quantum_datasets in self.quantum_datasets.values():
             self.thin_graph.quanta[quantum_datasets.task_label].append(
                 PredictedThinQuantumModel.model_construct(
@@ -1692,15 +1691,22 @@ class PredictedQuantumGraphComponents:
                     data_coordinate=quantum_datasets.data_coordinate,
                 )
             )
-            for dataset in itertools.chain.from_iterable(quantum_datasets.inputs.values()):
-                bipartite_xgraph.add_edge(dataset.dataset_id, quantum_datasets.quantum_id)
             for dataset in itertools.chain.from_iterable(quantum_datasets.outputs.values()):
-                bipartite_xgraph.add_edge(quantum_datasets.quantum_id, dataset.dataset_id)
-            graph_quantum_ids.append(quantum_datasets.quantum_id)
-        quantum_only_xgraph: networkx.DiGraph = networkx.bipartite.projected_graph(
-            bipartite_xgraph, graph_quantum_ids
-        )
-        self.thin_graph.edges = list(quantum_only_xgraph.edges)
+                producers[dataset.dataset_id] = quantum_datasets.quantum_id
+        # A quantum can have several inputs from the same producer, and inputs
+        # without one.
+        edges: list[tuple[uuid.UUID, uuid.UUID]] = []
+        for quantum_datasets in self.quantum_datasets.values():
+            producer_ids = {
+                producers.get(dataset.dataset_id)
+                for dataset in itertools.chain.from_iterable(quantum_datasets.inputs.values())
+            }
+            edges.extend(
+                (producer_id, quantum_datasets.quantum_id)
+                for producer_id in producer_ids
+                if producer_id is not None
+            )
+        self.thin_graph.edges = edges
 
     def set_header_counts(self) -> None:
         """Populate the quantum and dataset counts in the header from the
@@ -1787,7 +1793,8 @@ class PredictedQuantumGraphComponents:
         -------
         components : `PredictedQuantumGraphComponents` ]
             Components for quantum graph that can build execution quanta for
-            all of the given IDs.
+            all of the given IDs.  Only the tasks of these quanta are imported
+            and configured.
         """
         uri = ResourcePath(uri)
         if uri.getExtension() == ".qgraph":
@@ -1800,8 +1807,14 @@ class PredictedQuantumGraphComponents:
             old_qg = QuantumGraph.loadUri(uri, nodes=quantum_ids)
             return PredictedQuantumGraphComponents.from_old_quantum_graph(old_qg)
 
-        with PredictedQuantumGraph.open(uri, page_size=page_size) as reader:
+        with PredictedQuantumGraph.open(
+            uri, page_size=page_size, import_mode=TaskImportMode.DO_NOT_IMPORT
+        ) as reader:
             reader.read_execution_quanta(quantum_ids)
+            reader.components.pipeline_graph._import_and_configure(
+                TaskImportMode.ASSUME_CONSISTENT_EDGES,
+                labels={quantum.task_label for quantum in reader.components.quantum_datasets.values()},
+            )
             return reader.components
 
     @classmethod

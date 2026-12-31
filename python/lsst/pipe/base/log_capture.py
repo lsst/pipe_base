@@ -47,6 +47,7 @@ from lsst.daf.butler.logging import (
     ButlerMDC,
     JsonLogFormatter,
 )
+from lsst.utils.introspection import get_full_type_name
 
 from ._status import ExceptionInfo, InvalidQuantumError
 from ._task_metadata import TaskMetadata
@@ -126,6 +127,19 @@ class _LogCaptureContext:
     """Extra information about the quantum's execution to store for provenance
     extraction.
     """
+
+    def record_exception(self, exc: Exception) -> None:
+        """Store information about an exception, unless that was already done.
+
+        Parameters
+        ----------
+        exc : `Exception`
+            Exception that made the quantum fail.
+        """
+        if self.extra.exception is None:
+            self.extra.exception = ExceptionInfo(
+                type_name=get_full_type_name(exc), message=str(exc), metadata={}
+            )
 
 
 class LogCapture:
@@ -227,15 +241,23 @@ class LogCapture:
                     try:
                         with ButlerMDC.set_mdc(mdc):
                             yield ctx
+                    except Exception as exc:
+                        ctx.record_exception(exc)
+                        raise
+                    else:
+                        # If the quantum succeeded, the metadata is saved
+                        # separately.
+                        ctx.extra.metadata = None
                     finally:
                         # Ensure that the logs are stored in butler.
                         logging.getLogger().removeHandler(log_handler_file)
                         log_handler_file.close()
                         if ctx.extra:
                             with open(temporary.ospath, "a") as log_stream:
+                                # The lists are modified in place, so they do
+                                # not count as set.
                                 ButlerLogRecords.write_streaming_extra(
-                                    log_stream,
-                                    ctx.extra.model_dump_json(exclude_unset=True, exclude_defaults=True),
+                                    log_stream, ctx.extra.model_dump_json(exclude_defaults=True)
                                 )
                         if ctx.store:
                             temporary.ingest()
@@ -247,7 +269,8 @@ class LogCapture:
                 try:
                     with ButlerMDC.set_mdc(mdc):
                         yield ctx
-                except:
+                except Exception as exc:
+                    ctx.record_exception(exc)
                     raise
                 else:
                     # If the quantum succeeded, we don't need to save the

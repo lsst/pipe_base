@@ -44,13 +44,11 @@ from lsst.daf.butler import (
     Quantum,
 )
 from lsst.daf.butler.logging import ButlerLogRecords
-from lsst.utils.introspection import get_full_type_name
 from lsst.utils.timer import logInfo
 
 from ._quantumContext import ExecutionResources, QuantumContext
 from ._status import (
     AnnotatedPartialOutputsError,
-    ExceptionInfo,
     InvalidQuantumError,
     NoWorkFound,
     QuantumSuccessCaveats,
@@ -304,10 +302,11 @@ class SingleQuantumExecutor(QuantumExecutor):
                 task_node.label,
                 quantum.dataId,
             )
+            task: PipelineTask | None = None
+            outputs_put: list[uuid.UUID] = []
             try:
                 task = self._task_factory.makeTask(task_node, limited_butler, init_input_refs)
                 logInfo(None, "start", metadata=quantumMetadata)  # type: ignore[arg-type]
-                outputs_put: list[uuid.UUID] = []
                 with limited_butler.record_metrics() as butler_metrics, GcMetrics() as gc_metrics:
                     caveats = self._run_quantum(
                         task, quantum, task_node, limited_butler, quantum_id=quantum_id, ids_put=outputs_put
@@ -320,11 +319,7 @@ class SingleQuantumExecutor(QuantumExecutor):
                     e.__class__.__name__,
                     str(e),
                 )
-                captureLog.extra.exception = ExceptionInfo(
-                    type_name=get_full_type_name(e),
-                    message=str(e),
-                    metadata={},
-                )
+                captureLog.record_exception(e)
                 raise
             else:
                 quantumMetadata["butler_metrics"] = butler_metrics.model_dump()
@@ -334,7 +329,12 @@ class SingleQuantumExecutor(QuantumExecutor):
                 # PropertyList.
             finally:
                 logInfo(None, "end", metadata=quantumMetadata)  # type: ignore[arg-type]
-                fullMetadata = task.getFullMetadata()
+                if task is not None:
+                    fullMetadata = task.getFullMetadata()
+                else:
+                    # The task could not be constructed.
+                    fullMetadata = _TASK_FULL_METADATA_TYPE()
+                    fullMetadata[task_node.label] = _TASK_METADATA_TYPE()
                 quantumMetadata["outputs"] = [str(output) for output in outputs_put]
                 fullMetadata["quantum"] = quantumMetadata
                 if self._job_metadata is not None:
@@ -607,7 +607,8 @@ class SingleQuantumExecutor(QuantumExecutor):
             error: BaseException
             if caught.__cause__ is None:
                 _LOG.error(
-                    "Incorrect use of AnnotatedPartialOutputsError: no chained exception found.",
+                    "Task '%s' on quantum %s raised AnnotatedPartialOutputsError without a "
+                    "chained exception.",
                     task_node.label,
                     quantum.dataId,
                 )

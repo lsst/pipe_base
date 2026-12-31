@@ -28,9 +28,12 @@
 """Tests for scripts/utils.py functions."""
 
 import logging
+import os
 import unittest
 
+from lsst.pipe.base.script import transfer_from_graph
 from lsst.pipe.base.script.utils import filter_by_existence
+from lsst.pipe.base.tests.mocks import DirectButlerRepo
 
 
 class FilterByExistenceTestCase(unittest.TestCase):
@@ -56,6 +59,28 @@ class FilterByExistenceTestCase(unittest.TestCase):
         log_messages = " ".join(cm.output)
         self.assertIn("Filtering out datasets already known to the target butler", log_messages)
         self.assertIn("number of datasets to transfer", log_messages)
+
+
+class TransferFromGraphTestCase(unittest.TestCase):
+    """Test transfer_from_graph function."""
+
+    def test_dry_run(self):
+        with DirectButlerRepo.make_temporary() as (helper, root):
+            helper.add_task()
+            qg = helper.make_quantum_graph_builder().finish(output="output", attach_datastore_records=False)
+            graph_file = os.path.join(root, "test.qg")
+            qg.write(graph_file)
+            helper.butler.collections.register(qg.header.output_run)
+            transfer_from_graph(
+                graph_file,
+                root,
+                register_dataset_types=False,
+                transfer_dimensions=False,
+                update_output_chain=True,
+                dry_run=True,
+                dataset_type=(),
+            )
+            self.assertEqual(helper.butler.collections.query("output*"), [qg.header.output_run])
 
 
 if __name__ == "__main__":

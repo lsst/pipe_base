@@ -27,10 +27,12 @@
 
 """Unit tests for QuantumGraphSkeleton."""
 
+import gc
 import unittest
+import weakref
 
 from lsst.daf.butler import DataCoordinate, DimensionUniverse
-from lsst.pipe.base.quantum_graph_skeleton import DatasetKey, QuantumGraphSkeleton
+from lsst.pipe.base.quantum_graph_skeleton import DatasetKey, QuantumGraphSkeleton, QuantumKey
 
 
 class RemoveUnanchoredQuantaTestCase(unittest.TestCase):
@@ -73,6 +75,28 @@ class RemoveUnanchoredQuantaTestCase(unittest.TestCase):
         removed = self.skeleton.remove_unanchored_quanta("source", "nonexistent")
         self.assertEqual(removed["source"], 4)
         self.assertFalse(self.skeleton.has_task("source"))
+
+
+class LifetimeTestCase(unittest.TestCase):
+    """Tests for the memory that skeletons hold on to."""
+
+    def test_freed_without_garbage_collection(self):
+        """Test that a skeleton is not kept alive by reference cycles."""
+        data_id = DataCoordinate.standardize({"band": 1}, universe=DimensionUniverse())
+        full, part = QuantumGraphSkeleton(["a"]), QuantumGraphSkeleton(["a"])
+        part.add_input_edge(part.add_quantum_node("a", data_id), part.add_dataset_node("d", data_id))
+        self.assertEqual(part.n_edges, 1)
+        full.update(part)
+        self.assertEqual(full.n_edges, 1)
+        self.assertEqual(list(full.iter_inputs_of(QuantumKey("a", (1,)))), [DatasetKey("d", (1,))])
+        self.assertEqual(full.get_data_id(DatasetKey("d", (1,))), data_id)
+        graphs = [weakref.ref(full._xgraph), weakref.ref(part._xgraph)]
+        gc.disable()
+        try:
+            del full, part
+            self.assertEqual([graph() for graph in graphs], [None, None])
+        finally:
+            gc.enable()
 
 
 if __name__ == "__main__":

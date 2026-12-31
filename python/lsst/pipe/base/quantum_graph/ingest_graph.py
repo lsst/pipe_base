@@ -64,6 +64,7 @@ import dataclasses
 import itertools
 import os
 import uuid
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -131,6 +132,15 @@ def ingest_graph(
     If this process is interrupted, it can pick up where it left off if run
     again (at the cost of some duplicate work to figure out how much progress
     it had made).
+
+    A `~lsst.daf.butler.CollectionType.RUN` collection can only have one
+    provenance graph.
+
+    Raises
+    ------
+    RuntimeError
+        Raised if the output run already has a provenance graph with other
+        content than the given one.  Nothing is changed in this case.
     """
     with _GraphIngester.open(butler_config, uri, output_run) as helper:
         helper.fetch_already_ingested_datasets()
@@ -219,15 +229,43 @@ class _GraphIngester:
                 reader.read_quanta()
                 reader.read_init_quanta()
                 graph = reader.graph
-            already_ingested = (
-                butler.find_dataset(PROVENANCE_DATASET_TYPE_NAME, collections=[graph.header.output_run])
-                is not None
+            ingested_ref = butler.find_dataset(
+                PROVENANCE_DATASET_TYPE_NAME, collections=[graph.header.output_run]
             )
-            return graph, already_ingested
+            if ingested_ref is not None and (
+                _GraphIngester.read_checksums(uri)
+                != _GraphIngester.read_checksums(butler.getURI(ingested_ref))
+            ):
+                # The original files can only be deleted if the ingested graph
+                # has their content.
+                raise RuntimeError(
+                    f"Output run {graph.header.output_run!r} already has a provenance graph, and its content "
+                    f"differs from {uri}. To resume an interrupted ingest of the graph that is already in "
+                    "the output run, do not pass a provenance graph."
+                )
+            return graph, ingested_ref is not None
         else:
             _LOG.info("Reading the already-ingested provenance graph.")
             parameters = {"datasets": [], "read_init_quanta": True}
             return butler.get(PROVENANCE_DATASET_TYPE_NAME, parameters=parameters), True
+
+    @staticmethod
+    def read_checksums(uri: ResourcePathExpression) -> dict[str, int]:
+        """Read the checksums of all members of a quantum graph file.
+
+        Parameters
+        ----------
+        uri : convertible to `lsst.resources.ResourcePath`
+            Location of the quantum graph file.
+
+        Returns
+        -------
+        checksums : `dict` [`str`, `int`]
+            Mapping from the name of each member of the zip archive to its
+            checksum.
+        """
+        with ResourcePath(uri).open("rb") as stream, zipfile.ZipFile(stream) as zf:
+            return {member.filename: member.CRC for member in zf.infolist()}
 
     def fetch_already_ingested_datasets(self) -> None:
         _LOG.info("Querying for existing datasets in %r.", self.output_run)

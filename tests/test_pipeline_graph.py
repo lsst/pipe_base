@@ -240,6 +240,8 @@ class PipelineGraphTestCase(unittest.TestCase):
         roundtripped = PipelineGraph._read_stream(stream)
         self.check_make_xgraph(roundtripped, resolved=True)
         self.assertEqual(roundtripped.steps, self.graph.steps)
+        for name, node in roundtripped.dataset_types.items():
+            self.assertCountEqual(node.consuming_edges, roundtripped.consuming_edges_of(name))
 
     def test_resolved_file_io(self) -> None:
         """Test round-tripping a resolved PipelineGraph through file
@@ -700,6 +702,8 @@ class PipelineGraphTestCase(unittest.TestCase):
         )
         test_edges = set(xgraph.edges)
         self.assertEqual(test_edges, expected_edges)
+        for edge in itertools.chain(graph.iter_edges(), graph.iter_edges(init=True)):
+            self.assertIs(xgraph.edges[edge.key]["is_init"], edge.is_init)
         expected_nodes = {
             NodeKey(NodeType.TASK_INIT, "a"): self.get_expected_task_init_node(
                 "a", resolved, imported_and_configured=imported_and_configured
@@ -1108,6 +1112,15 @@ class PipelineGraphTestCase(unittest.TestCase):
         self.assertNotIn("output1", self.graph.dataset_types)
         self.assertFalse(self.graph.dataset_types.is_resolved("schema"))
         self.assertFalse(self.graph.dataset_types.is_resolved("intermediate_1"))
+
+    def test_reconfigure_init_input(self) -> None:
+        """Test that PipelineGraph.reconfigure notices a changed init-input."""
+        self.b_config.init_inputs["in_schema"].dataset_type_name = "other_schema"
+        with self.assertRaises(EdgesChangedError):
+            self.graph.reconfigure_tasks(b=self.b_config, check_edges_unchanged=True)
+        self.graph.reconfigure_tasks(b=self.b_config)
+        self.assertEqual([node.label for node in self.graph.consumers_of("other_schema")], ["b"])
+        self.assertEqual(self.graph.consumers_of("schema"), [])
 
     def test_reconfigure(self) -> None:
         """Tests for PipelineGraph.reconfigure."""

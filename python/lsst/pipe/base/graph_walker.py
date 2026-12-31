@@ -60,6 +60,7 @@ class GraphWalker[T]:
         self._ready: set[T] = set(next(iter(networkx.dag.topological_generations(self._xgraph)), []))
         self._active: set[T] = set()
         self._incomplete: set[T] = set(self._xgraph)
+        self._n_blockers: dict[T, int] = {node: len(self._xgraph.pred[node]) for node in self._xgraph}
 
     def __iter__(self) -> Self:
         return self
@@ -90,9 +91,8 @@ class GraphWalker[T]:
             assert successor not in self._active, (
                 "A node downstream of an active one should not have been yielded yet."
             )
-            if all(
-                predecessor not in self._incomplete for predecessor in self._xgraph.predecessors(successor)
-            ):
+            self._n_blockers[successor] -= 1
+            if not self._n_blockers[successor]:
                 self._ready.add(successor)
 
     def fail(self, key: T) -> list[T]:

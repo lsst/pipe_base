@@ -29,6 +29,7 @@
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 import lsst.daf.butler
 import lsst.daf.butler.tests as butlerTests
@@ -51,9 +52,12 @@ from lsst.pipe.base.automatic_connection_constants import (
     PROVENANCE_STORAGE_CLASS,
 )
 from lsst.pipe.base.mp_graph_executor import MPGraphExecutorError
+from lsst.pipe.base.pipeline_graph import TaskNode
 from lsst.pipe.base.quantum_graph import ProvenanceQuantumGraph
 from lsst.pipe.base.quantum_graph_builder import OutputExistsError
 from lsst.pipe.base.separable_pipeline_executor import SeparablePipelineExecutor
+from lsst.pipe.base.single_quantum_executor import SingleQuantumExecutor
+from lsst.pipe.base.taskFactory import TaskFactory
 from lsst.pipe.base.tests.mocks import (
     DirectButlerRepo,
     DynamicTestPipelineTaskConfig,
@@ -1317,6 +1321,63 @@ class SeparablePipelineExecutorMockTests(lsst.utils.tests.TestCase):
             else:
                 self.assertEqual(xgraph.nodes[quantum_id]["status"], QuantumAttemptStatus.SUCCESSFUL)
                 self.assertEqual(xgraph.nodes[quantum_id]["caveats"], QuantumSuccessCaveats.NO_CAVEATS)
+
+    def check_failure_outside_run_quantum(self, cls: type, method: str) -> None:
+        """Test provenance recording when something other than ``runQuantum``
+        raises for one quantum.
+
+        Parameters
+        ----------
+        cls : `type`
+            Class with the method that raises.
+        method : `str`
+            Name of the method that raises when it is called for detector 2 of
+            task ``b``.
+        """
+        original = getattr(cls, method)
+        executing: list[lsst.daf.butler.Quantum] = []
+        execute = SingleQuantumExecutor.execute
+
+        def track_quantum(self, task_node, /, quantum, *args, **kwargs):
+            executing[:] = [quantum]
+            return execute(self, task_node, quantum, *args, **kwargs)
+
+        def fail_once(self, *args, **kwargs):
+            (task_node,) = (arg for arg in args if isinstance(arg, TaskNode))
+            if task_node.label == "b" and executing[0].dataId["detector"] == 2:
+                raise ConnectionError("No connection to the database.")
+            return original(self, *args, **kwargs)
+
+        with (
+            unittest.mock.patch.object(SingleQuantumExecutor, "execute", track_quantum),
+            unittest.mock.patch.object(cls, method, fail_once),
+        ):
+            provenance_graph = self.run_base_test(DynamicTestPipelineTaskConfig(), MPGraphExecutorError)
+        for label, status in (
+            ("a", QuantumAttemptStatus.SUCCESSFUL),
+            ("b", QuantumAttemptStatus.FAILED),
+            ("c", QuantumAttemptStatus.BLOCKED),
+        ):
+            for data_id, quantum_id in provenance_graph.quanta_by_task[label].items():
+                info = provenance_graph.quantum_only_xgraph.nodes[quantum_id]
+                self.assertEqual(
+                    info["status"], status if data_id["detector"] == 2 else QuantumAttemptStatus.SUCCESSFUL
+                )
+                if info["status"] is QuantumAttemptStatus.FAILED:
+                    self.assertEqual(info["exception"].type_name, "ConnectionError")
+                    for dataset_id in provenance_graph.bipartite_xgraph.successors(quantum_id):
+                        dataset_info = provenance_graph.bipartite_xgraph.nodes[dataset_id]
+                        self.assertEqual(
+                            dataset_info["produced"], dataset_info["dataset_type_name"] == "b_log"
+                        )
+
+    def test_constructor_failure_provenance(self):
+        """Test provenance recording when a task cannot be constructed."""
+        self.check_failure_outside_run_quantum(TaskFactory, "makeTask")
+
+    def test_input_check_failure_provenance(self):
+        """Test provenance recording when the check of the inputs raises."""
+        self.check_failure_outside_run_quantum(SingleQuantumExecutor, "_updated_quantum_inputs")
 
 
 class MemoryTester(lsst.utils.tests.MemoryTestCase):

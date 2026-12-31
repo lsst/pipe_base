@@ -1,0 +1,37 @@
+Fixed several problems in the recording of provenance:
+
+* Quanta that left neither a log nor metadata are reported as ``UNKNOWN`` instead of ``FAILED``, and no log dataset is registered for them.
+  ``UNKNOWN`` is now one of the default states of the provenance reports.
+* ``butler ingest-graph`` raises an exception if the output run already has a different provenance graph, instead of deleting logs and metadata that only the new graph has.
+* ``ProvenanceQuantumGraph.from_args`` reads the requested quanta and datasets if it is given a file.
+* A task whose constructor or input check fails no longer stops an execution that records provenance, and the exit codes of exceptions from constructors are kept.
+* Logs that are streamed to a file keep the information about earlier attempts and earlier quanta.
+* The report on a run that was extended by a second graph no longer fails with a ``KeyError``.
+
+Fixed several problems in quantum graph generation:
+
+* Quantum graph files now have a checksum for each compressed block, so a damaged block raises an exception instead of being read as other content.
+* Calibration datasets for tasks that override ``getTemporalBoundsConnections`` are looked up with the timespan of those bounds.
+* The advice to use a dataset query constraint is no longer given for tasks whose inputs are made by the same pipeline.
+
+Fixed several problems in the execution of quanta:
+
+* A task process of ``pipetask run -j`` that fails with a very long message no longer waits until the timeout.
+* A task that ends its process with exit code 0 counts as failed, and ``sys.exit`` in a task no longer ends ``pipetask``.
+* Two log messages no longer hide the exception that they should report.
+* ``CachingLimitedButler`` reads a dataset again for a reader with another storage class, instead of converting an object that was already converted.
+* ``PipelineGraph.init_output_run`` only looks for package versions in the output run.
+* ``SimplePipelineExecutor.use_local_butler`` supports overall inputs that are init-inputs or are read as components.
+* ``butler transfer-from-graph --dry-run`` no longer changes the output chain.
+
+Fixed several problems in pipeline definitions:
+
+* The ``rename`` key of an import reaches labeled subsets and contracts, and no longer drops other tasks from ``include``.
+* Parameters that are given on the command line are converted to the type that they have in the pipeline, so ``False`` is no longer true in ``python`` blocks.
+  A string stays a string if the parameter is null in the pipeline, or if a number is expected and the string is none.
+* A saved pipeline keeps its steps, a task that is removed is also removed from the labeled subsets, and a labeled subset that is removed is also removed from the steps.
+* The dimensions of a step have to be a list.
+  The documented form, a string with commas, gave a set of letters.
+* Labels in ``include`` or ``exclude`` that do not exist give a warning.
+* A changed init-input is noticed when a task is configured again.
+* The consuming edges of dataset types are right in pipeline graphs that are read from files.

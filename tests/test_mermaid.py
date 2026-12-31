@@ -28,6 +28,8 @@
 """Simple unit test for Pipeline visualization using Mermaid."""
 
 import io
+import subprocess
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -40,10 +42,12 @@ from lsst.pipe.base.mermaid_tools import pipeline2mermaid
 MERMAID_AVAILABLE = vis._mermaid.MERMAID_AVAILABLE
 
 if MERMAID_AVAILABLE:
+    from mermaid import Mermaid
+
     # Since we are patching Mermaid’s `__init__`, calling
-    # `vis.Mermaid.__init__` inside the mock would cause infinite recursion.
+    # `Mermaid.__init__` inside the mock would cause infinite recursion.
     # Using a reference to the original initializer prevents this.
-    _originalMermaidInit = vis._mermaid.Mermaid.__init__
+    _originalMermaidInit = Mermaid.__init__
 
     # Mocked content for SVG and PNG files.
     MOCKED_SVG_CONTENT = b"<svg>Mocked SVG Content</svg>"
@@ -288,6 +292,11 @@ class MermaidTestCase(unittest.TestCase):
         vis.show_mermaid(self.graph, file, dataset_types=True, task_classes="full")
         self.validateMermaidSource(file)
 
+    def test_lazy_import(self):
+        """Test that `mermaid-py` is not imported before it is needed."""
+        code = "import sys, lsst.pipe.base.pipeline_graph.visualization; sys.exit('mermaid' in sys.modules)"
+        subprocess.run([sys.executable, "-c", code], check=True)
+
     @unittest.skipIf(not MERMAID_AVAILABLE, "Skipping image rendering tests since `mermaid-py` is missing.")
     def test_show_mermaid_image(self):
         """Test the output of the `show_mermaid` method in png and svg formats.
@@ -299,7 +308,7 @@ class MermaidTestCase(unittest.TestCase):
         us to return predictable, mocked contents instead.
         """
         # Test image rendering formats with mocked responses in binary streams.
-        with patch.object(vis._mermaid.Mermaid, "__init__", new=_mockMermaidInit):
+        with patch.object(Mermaid, "__init__", new=_mockMermaidInit):
             for fmt, expected in [("svg", MOCKED_SVG_CONTENT), ("png", MOCKED_PNG_CONTENT)]:
                 file = io.BytesIO()
                 vis.show_mermaid(self.graph, file, output_format=fmt, dataset_types=True, task_classes="full")

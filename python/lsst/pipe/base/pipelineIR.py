@@ -39,18 +39,21 @@ __all__ = (
 
 import copy
 import enum
+import logging
 import os
 import re
 import warnings
 from collections import Counter
 from collections.abc import Generator, Hashable, Iterable, MutableMapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import yaml
 
 from lsst.resources import ResourcePath, ResourcePathExpression
 from lsst.utils.introspection import find_outside_stacklevel
+
+_LOG = logging.getLogger(__name__)
 
 
 class PipelineSubsetCtrl(enum.Enum):
@@ -503,24 +506,37 @@ class ImportIR:
                 )
 
         tmp_pipeline = PipelineIR.from_uri(os.path.expandvars(self.location))
+        known_labels = tmp_pipeline.tasks.keys() | tmp_pipeline.labeled_subsets.keys()
+        for key, labels in (("include", self.include), ("exclude", self.exclude)):
+            if unknown_labels := set(labels or ()) - known_labels:
+                _LOG.warning(
+                    "Pipeline %s has no task or subset %s, which are in the %s list of its import.",
+                    self.location,
+                    sorted(unknown_labels),
+                    key,
+                )
         if self.instrument is not _Tags.KeepInstrument:
             tmp_pipeline.instrument = self.instrument
+
+        # Handle labeled subsets being specified in the include or exclude
+        # list.
+        listed_labels: set[str] = set()
+        for label in self.include or self.exclude or ():
+            if label in tmp_pipeline.labeled_subsets:
+                listed_labels.update(tmp_pipeline.labeled_subsets[label].subset)
+            else:
+                listed_labels.add(label)
 
         included_labels = set()
         renamed_tasks = {}
         for label in tmp_pipeline.tasks:
-            is_included = self.include and label in self.include
             if (
-                is_included
-                or (self.exclude and label not in self.exclude)
+                (self.include and label in listed_labels)
+                or (self.exclude and label not in listed_labels)
                 or (self.include is None and self.exclude is None)
             ):
                 if (label_new := self.rename.get(label)) is not None:
                     renamed_tasks[label] = label_new
-                    if is_included:
-                        self.include = [
-                            label_new if (x == label) else label for x in cast(list[str], self.include)
-                        ]
                 else:
                     label_new = label
                 included_labels.add(label_new)
@@ -533,21 +549,17 @@ class ImportIR:
                 task = tmp_pipeline.tasks.pop(label)
                 task.label = label_new
                 tmp_pipeline.tasks[label_new] = task
+                for labeled_subset in tmp_pipeline.labeled_subsets.values():
+                    if label in labeled_subset.subset:
+                        labeled_subset.subset.remove(label)
+                        labeled_subset.subset.add(label_new)
+                for contract in tmp_pipeline.contracts:
+                    contract.contract = re.sub(
+                        rf"(?<![A-Za-z0-9_]){re.escape(label)}(?=[.])", label_new, contract.contract
+                    )
 
         if rename_errors:
             raise ValueError("; ".join(rename_errors))
-
-        # Handle labeled subsets being specified in the include or exclude
-        # list, adding or removing labels.
-        if self.include is not None:
-            subsets_in_include = tmp_pipeline.labeled_subsets.keys() & self.include
-            for label in subsets_in_include:
-                included_labels.update(tmp_pipeline.labeled_subsets[label].subset)
-
-        elif self.exclude is not None:
-            subsets_in_exclude = tmp_pipeline.labeled_subsets.keys() & self.exclude
-            for label in subsets_in_exclude:
-                included_labels.difference_update(tmp_pipeline.labeled_subsets[label].subset)
 
         if not self.importSteps:
             tmp_pipeline.steps = []
@@ -577,6 +589,10 @@ class StepIR:
 
     dimensions: list[str]
     """The dimensions to use when sharding this step."""
+
+    def to_primitives(self) -> dict[str, Any]:
+        """Convert to a representation used in yaml serialization."""
+        return {"label": self.label, "dimensions": list(self.dimensions)}
 
 
 class PipelineIR:
@@ -708,6 +724,10 @@ class PipelineIR:
         temp_steps: dict[str, StepIR] = {}
         for declaration in loaded_steps:
             new_step = StepIR(**declaration)
+            if not isinstance(new_step.dimensions, list):
+                raise ValueError(
+                    f"The dimensions of step {new_step.label} must be a list, not {new_step.dimensions!r}."
+                )
             existing = temp_steps.setdefault(new_step.label, new_step)
             if existing is not new_step:
                 raise ValueError(f"Step {existing.label} was declared twice.")
@@ -1098,6 +1118,8 @@ class PipelineIR:
             accumulate["contracts"] = contracts_list
         if self.labeled_subsets:
             accumulate["subsets"] = {k: v.to_primitives() for k, v in self.labeled_subsets.items()}
+        if self.steps:
+            accumulate["steps"] = [step.to_primitives() for step in self.steps]
         return accumulate
 
     def __str__(self) -> str:
@@ -1116,7 +1138,7 @@ class PipelineIR:
         return (
             all(
                 getattr(self, attr) == getattr(other, attr)
-                for attr in ("tasks", "instrument", "labeled_subsets", "parameters")
+                for attr in ("tasks", "instrument", "labeled_subsets", "parameters", "steps")
             )
             and len(self.contracts) == len(other.contracts)
             and all(c in self.contracts for c in other.contracts)

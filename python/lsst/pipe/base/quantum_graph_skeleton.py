@@ -203,7 +203,9 @@ class QuantumGraphSkeleton:
     @property
     def n_edges(self) -> int:
         """The total number of edges."""
-        return len(self._xgraph.edges)
+        # The edge view of networkx is cached in the graph and refers to it, so
+        # using it would keep the graph alive until a garbage collection.
+        return sum(len(successors) for successors in self._xgraph.succ.values())
 
     @property
     def has_any_quanta(self) -> bool:
@@ -336,11 +338,24 @@ class QuantumGraphSkeleton:
         """
         for task_label, (_, quanta) in other._tasks.items():
             self._tasks[task_label][1].update(quanta)
-        self._xgraph.update(other._xgraph)
+        # DiGraph.update uses the edge view (see `n_edges`).
+        self._xgraph.add_nodes_from(other._xgraph.nodes.items())
+        self._xgraph.add_edges_from(
+            (key, successor) for key, successors in other._xgraph.succ.items() for successor in successors
+        )
         for record_set in other._dimension_data.values():
             self._dimension_data.setdefault(
                 record_set.element.name, DimensionRecordSet(record_set.element)
             ).update(record_set)
+
+    def clear(self) -> None:
+        """Remove all tasks, nodes and dimension records, to free their
+        memory.
+        """
+        self._tasks.clear()
+        self._xgraph.clear()
+        self._global_init_outputs.clear()
+        self._dimension_data = {}
 
     def add_quantum_node(self, task_label: str, data_id: DataCoordinate, **attrs: Any) -> QuantumKey:
         """Add a new node representing a quantum.
@@ -825,13 +840,17 @@ class QuantumGraphSkeleton:
             lambda: defaultdict(list)
         )
         extractor = DimensionDataExtractor.from_dimension_group(dimensions)
+        # Many nodes share a data ID object, whose records are needed only
+        # once.
+        expanded: dict[int, DataCoordinate] = {}
         data_id: DataCoordinate | None
         for node_key in self:
             if data_id := self[node_key].get("data_id"):
                 if data_id.hasRecords():
-                    extractor.update([data_id])
+                    expanded[id(data_id)] = data_id
                 else:
                     data_ids_to_expand[data_id.dimensions][data_id].append(node_key)
+        extractor.update(expanded.values())
         # Add records we extracted from data IDs that were already expanded, in
         # case other nodes want them.
         for record_set in extractor.records.values():

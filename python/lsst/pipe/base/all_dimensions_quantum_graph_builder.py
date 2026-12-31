@@ -35,7 +35,7 @@ __all__ = ("AllDimensionsQuantumGraphBuilder", "DatasetQueryConstraintVariant")
 
 import dataclasses
 import itertools
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, final
 
@@ -169,7 +169,7 @@ class AllDimensionsQuantumGraphBuilder(QuantumGraphBuilder):
             query = query.join_dimensions(tree.queryable_dimensions)
             if tree.dataset_constraint:
                 query_cmd.append(f"    collections = {list(self.input_collections)}")
-            for dataset_type_name in tree.dataset_constraint:
+            for dataset_type_name in tree.order_dataset_constraint():
                 query_cmd.append(f"    query = query.join_dataset_search({dataset_type_name!r}, collections)")
                 try:
                     query = query.join_dataset_search(dataset_type_name, self.input_collections)
@@ -395,7 +395,7 @@ class AllDimensionsQuantumGraphBuilder(QuantumGraphBuilder):
                                 )
                                 continue
                         if finder.dataset_has_timespan:
-                            if task_prerequisite_info.bounds.spatial_connections:
+                            if task_prerequisite_info.bounds.temporal_connections:
                                 self.log.verbose(
                                     "Deferring prerequisite input %r of task %r to per-quantum processing "
                                     "(for temporal-bounds-connections handling).",
@@ -797,6 +797,34 @@ class _DimensionGroupTree:
         while branches_not_in_tree:
             if not self._make_join_branch_generator(branches_not_in_tree):
                 raise QuantumGraphBuilderError(f"Could not generate data IDs for {branches_not_in_tree}.")
+
+    def order_dataset_constraint(self) -> list[str]:
+        """Return the names of the dataset types that constrain the query for
+        data IDs, in the order in which they should be joined.
+
+        Returns
+        -------
+        names : `list` [ `str` ]
+            Dataset type names.
+
+        Notes
+        -----
+        A database that plans only a limited number of joins together follows
+        the order of the query for the rest.  Dataset types whose dimensions
+        are shared by many others are joined first, because they filter each
+        other's rows.  Those with a dimension that few others have come
+        last, close to the dimension tables that relate them to the others.  A
+        dataset type with ``exposure`` dimensions among many with ``visit`` is
+        an example: before the join to ``visit_definition`` every exposure
+        matches every visit.
+        """
+        dimensions = {
+            name: self.subgraph.dataset_types[name].dimensions.required for name in self.dataset_constraint
+        }
+        n_shared = Counter(itertools.chain.from_iterable(dimensions.values()))
+        return sorted(
+            dimensions, key=lambda name: (-min((n_shared[d] for d in dimensions[name]), default=0), name)
+        )
 
     def _set_dataset_constraint(self, requested: DatasetQueryConstraintVariant, log: LsstLogAdapter) -> None:
         """Set the dataset query constraint.

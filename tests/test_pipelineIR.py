@@ -181,6 +181,20 @@ class PipelineIRTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             PipelineIR.from_string(pipeline_str)
 
+        # Test that unknown labels in include and exclude are reported
+        for key in ("include", "exclude"):
+            pipeline_str = textwrap.dedent(
+                f"""
+            description: Test Pipeline
+            imports:
+                - location: $TESTDIR/pipelines/testPipeline1.yaml
+                  {key}: [modA, modX]
+            """
+            )
+            with self.subTest(key=key), self.assertLogs("lsst.pipe.base.pipelineIR", "WARNING") as cm:
+                PipelineIR.from_string(pipeline_str)
+            self.assertIn(f"['modX'], which are in the {key} list", cm.output[0])
+
         # Test that you can rename a task
         pipeline_str = textwrap.dedent(
             """
@@ -216,6 +230,38 @@ class PipelineIRTestCase(unittest.TestCase):
                 "modZ",
             },
         )
+
+        # Test that renaming one of several included tasks keeps the others,
+        # and also changes the labeled subsets.
+        for include in ("[modA, modB]", "[modB, modA]", "sub1"):
+            pipeline_str = textwrap.dedent(
+                f"""
+            description: Test Pipeline
+            imports:
+                - location: $TESTDIR/pipelines/testPipeline5.yaml
+                  include: {include}
+                  rename:
+                    modA: modZ
+            """
+            )
+            with self.subTest(include=include):
+                pipeline = PipelineIR.from_string(pipeline_str)
+                self.assertEqual(set(pipeline.tasks.keys()), {"modZ", "modB"})
+                self.assertEqual(pipeline.labeled_subsets["sub1"].subset, {"modZ", "modB"})
+                self.assertEqual(pipeline.labeled_subsets["sub2"].subset, {"modZ"})
+
+        # Test that renaming a task also changes the contracts
+        pipeline_str = textwrap.dedent(
+            """
+        description: Test Pipeline
+        imports:
+            - location: $TESTDIR/pipelines/testPipeline1.yaml
+              rename:
+                modA: modZ
+        """
+        )
+        pipeline = PipelineIR.from_string(pipeline_str)
+        self.assertEqual(pipeline.contracts[0].contract, "modZ.b == modZ.c")
 
         # Test that renaming an excluded label works, although perhaps it
         # should emit a warning
@@ -518,6 +564,22 @@ class PipelineIRTestCase(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             pipeline = PipelineIR.from_string(pipeline_str)
+
+        # Test that the dimensions of a step must be a list
+        pipeline_str = textwrap.dedent(
+            """
+        description: Test Pipeline
+        tasks:
+            modA: "test.moduleA"
+        subsets:
+            sub1: [modA]
+        steps:
+            - label: sub1
+              dimensions: visit, detector
+        """
+        )
+        with self.assertRaisesRegex(ValueError, "sub1 must be a list"):
+            PipelineIR.from_string(pipeline_str)
 
     def testReadParameters(self):
         # verify that parameters section are read in from a pipeline

@@ -166,7 +166,16 @@ class CachingLimitedButler(LimitedButler):
         elif isinstance(storageClass, str):
             storageClass = self.storageClasses.getStorageClass(storageClass)
 
-        if (handle := self._get_cached(ref)) is not None:
+        handle = self._get_cached(ref)
+        if (
+            handle is not None
+            and ref.datasetType.name in self._cache_on_get
+            and handle.storageClass != storageClass
+        ):
+            # The cached object was converted for another reader, and may have
+            # lost information that this reader needs.
+            handle = None
+        if handle is not None:
             _LOG.debug("Returning cached dataset %s", ref)
             return handle.get(parameters=parameters, storageClass=storageClass)
 

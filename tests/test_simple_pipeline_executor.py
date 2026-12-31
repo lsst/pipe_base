@@ -235,6 +235,40 @@ class SimplePipelineExecutorTests(lsst.utils.tests.TestCase):
             self.assertEqual(ref.dataId.records["visit"].science_program, "test_survey")
             self.assertTrue(ref.dataId.records["visit_detector_region"].region.contains(0.004, 0.020))
 
+    def test_use_local_butler_init_and_component(self) -> None:
+        """Test generating a local butler repository for a pipeline that reads
+        an init-input and a component of a dataset.
+        """
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            DirectButlerRepo.make_temporary("base.yaml") as (helper, _),
+        ):
+            helper.add_task(
+                "a",
+                dimensions=["detector"],
+                init_inputs={"schema": DynamicConnectionConfig(dataset_type_name="schema")},
+                inputs={
+                    "input_connection": DynamicConnectionConfig(
+                        dataset_type_name="table.columns",
+                        storage_class="ArrowColumnList",
+                        dimensions=["detector"],
+                    )
+                },
+            )
+            helper.insert_datasets(
+                DatasetType(
+                    "table",
+                    helper.butler.dimensions.conform(["detector"]),
+                    MockStorageClass.get_or_register_mock("ArrowAstropy"),
+                )
+            )
+            executor = SimplePipelineExecutor(helper.make_quantum_graph(output="out_chain"), helper.butler)
+            local_butler = executor.use_local_butler(os.path.join(tempdir, "root"))
+            self.enterContext(local_butler)
+            self.assertEqual(len(local_butler.query_datasets("table", collections="out_chain/inputs")), 4)
+            self.assertEqual(len(local_butler.query_datasets("schema", collections="out_chain/inputs")), 1)
+            self.assertEqual(len(executor.run(register_dataset_types=True)), 4)
+
     def _test_pipeline_file(self, executor: SimplePipelineExecutor) -> None:
         quanta = executor.run(register_dataset_types=True, save_versions=False)
         self.assertEqual(len(quanta), 2)

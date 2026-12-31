@@ -410,7 +410,9 @@ class QuantumGraphExecutionReport:
             task_report = TaskExecutionReport()
             if task_node.log_output is None:
                 raise RuntimeError("QG must have log outputs to use execution reports.")
-            for quantum_id, quantum in qg.get_task_quanta(task_node.label).items():
+            task_quanta = qg.get_task_quanta(task_node.label)
+            task_report.n_expected = len(task_quanta)
+            for quantum_id, quantum in task_quanta.items():
                 task_report.inspect_quantum(
                     quantum_id,
                     quantum,
@@ -419,7 +421,6 @@ class QuantumGraphExecutionReport:
                     metadata_name=task_node.metadata_output.dataset_type_name,
                     log_name=task_node.log_output.dataset_type_name,
                 )
-                task_report.n_expected = len(qg.get_task_quanta(task_node.label).items())
             report.tasks[task_node.label] = task_report
         return report
 

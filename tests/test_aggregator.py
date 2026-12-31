@@ -1040,6 +1040,28 @@ class AggregatorTestCase(unittest.TestCase):
                     self.assertEqual(qinfo["attempts"][-1].previous_process_quanta, expected)
                     expected.append(quantum_id)
 
+    def test_from_args_partial(self) -> None:
+        """Test reading only some quanta and datasets from a file and from an
+        ingested graph.
+        """
+        with self.make_test_repo() as prep:
+            for _ in self.iter_graph_execution(
+                prep.butler_path, prep.predicted, raise_on_partial_outputs=False
+            ):
+                pass
+            aggregate_graph(prep.predicted_path, prep.butler_path, prep.config)
+            ingest_graph(prep.butler_path, prep.config.output_path, transfer="copy", batch_size=10)
+            quanta = list(prep.predicted.quanta_by_task["resample"].values())[:2]
+            datasets = list(prep.predicted.datasets_by_type["coadd"].values())[:3]
+            for args in (
+                (cast(str, prep.config.output_path),),
+                (prep.butler_path, prep.predicted.header.output_run),
+            ):
+                with ProvenanceQuantumGraph.from_args(*args, quanta=quanta, datasets=datasets) as (prov, _):
+                    self.assertCountEqual(prov.quanta_by_task["resample"].values(), quanta)
+                    self.assertFalse(prov.quanta_by_task["coadd"])
+                    self.assertCountEqual(prov.datasets_by_type["coadd"].values(), datasets)
+
     def test_promise_ingest_graph(self) -> None:
         """Test running with promise_ingest_graph=True."""
         with self.make_test_repo() as prep:
@@ -1064,6 +1086,36 @@ class AggregatorTestCase(unittest.TestCase):
             for i, quantum_id in enumerate(attempted_quanta):
                 qinfo: ProvenanceQuantumInfo = prov.quantum_only_xgraph.nodes[quantum_id]
                 self.assertEqual(qinfo["attempts"][-1].previous_process_quanta, attempted_quanta[:i])
+
+    def test_no_log_or_metadata(self) -> None:
+        """Test a quantum whose process was killed, so that it has neither a
+        log nor metadata.
+        """
+        with self.make_test_repo() as prep:
+            for _ in self.iter_graph_execution(
+                prep.butler_path, prep.predicted, raise_on_partial_outputs=False
+            ):
+                pass
+            quantum_id = next(iter(prep.predicted.quanta_by_task["coadd"].values()))
+            with prep.predicted.make_init_qbb(prep.butler_path) as qbb:
+                quantum = prep.predicted.quantum_only_xgraph.nodes[quantum_id]["quantum"]
+                qbb.pruneDatasets(
+                    [ref for name in ("coadd_log", "coadd_metadata") for ref in quantum.outputs[name]],
+                    disassociate=False,
+                    unstore=True,
+                )
+            aggregate_graph(prep.predicted_path, prep.butler_path, prep.config)
+            ingest_graph(prep.butler_path, prep.config.output_path, transfer="move", batch_size=10)
+            with ProvenanceQuantumGraph.from_args(
+                prep.butler_path, collection=prep.predicted.header.output_run
+            ) as (prov, _):
+                info = prov.quantum_only_xgraph.nodes[quantum_id]
+                self.assertEqual(info["status"], QuantumAttemptStatus.UNKNOWN)
+                for id_key in ("log_id", "metadata_id"):
+                    self.assertFalse(prov.bipartite_xgraph.nodes[info[id_key]]["produced"])
+                    self.assertIsNone(prep.butler.get_dataset(info[id_key]))
+                report = prov.make_status_report()
+                self.assertEqual([r.quantum_id for r in report.root["coadd"]["UNKNOWN"][None]], [quantum_id])
 
     def test_worker_failures(self) -> None:
         """Test that if failures occur on (multiple) workers we shut down
@@ -1282,6 +1334,7 @@ class AggregatorTestCase(unittest.TestCase):
             states: list[QuantumAttemptStatus] = pydantic.Field(
                 default_factory=lambda: [
                     QuantumAttemptStatus.FAILED,
+                    QuantumAttemptStatus.UNKNOWN,
                     QuantumAttemptStatus.ABORTED,
                     QuantumAttemptStatus.ABORTED_SUCCESS,
                 ]
@@ -1368,6 +1421,7 @@ class AggregatorTestCase(unittest.TestCase):
                 states=[
                     QuantumAttemptStatus.SUCCESSFUL,
                     QuantumAttemptStatus.FAILED,
+                    QuantumAttemptStatus.UNKNOWN,
                     QuantumAttemptStatus.ABORTED,
                     QuantumAttemptStatus.ABORTED_SUCCESS,
                 ],
@@ -1377,6 +1431,7 @@ class AggregatorTestCase(unittest.TestCase):
                 repo_or_filename="repo",
                 collection="collection1",
                 states=[
+                    QuantumAttemptStatus.UNKNOWN,
                     QuantumAttemptStatus.ABORTED,
                     QuantumAttemptStatus.ABORTED_SUCCESS,
                 ],
@@ -1391,6 +1446,7 @@ class AggregatorTestCase(unittest.TestCase):
                 states=[
                     QuantumAttemptStatus.SUCCESSFUL,
                     QuantumAttemptStatus.FAILED,
+                    QuantumAttemptStatus.UNKNOWN,
                     QuantumAttemptStatus.ABORTED,
                     QuantumAttemptStatus.ABORTED_SUCCESS,
                 ],
@@ -1401,6 +1457,34 @@ class AggregatorTestCase(unittest.TestCase):
                 collection="collection1",
                 data_id_table_dir="dir1",
             )
+
+    def test_ingest_second_graph(self) -> None:
+        """Test that a second, different provenance graph for the same run is
+        rejected without any changes, while the same graph is accepted.
+        """
+        with self.make_test_repo() as prep:
+            prep.config.promise_ingest_graph = True
+            for _ in self.iter_graph_execution(
+                prep.butler_path, prep.predicted, raise_on_partial_outputs=True
+            ):
+                pass
+            first = prep.config.output_path
+            second = os.path.join(prep.butler_path, "second.qg")
+            aggregate_graph(prep.predicted_path, prep.butler_path, prep.config)
+            for _ in self.iter_graph_execution(
+                prep.butler_path, prep.predicted, raise_on_partial_outputs=False, is_retry=True
+            ):
+                pass
+            prep.config.output_path = second
+            aggregate_graph(prep.predicted_path, prep.butler_path, prep.config)
+            ingest_graph(prep.butler_path, second, transfer="copy", batch_size=10)
+            log_refs = prep.butler.query_datasets("calibrate_log")
+            with self.assertRaisesRegex(RuntimeError, "already has a provenance graph"):
+                ingest_graph(prep.butler_path, first, transfer="copy", batch_size=10)
+            ingest_graph(prep.butler_path, second, transfer="copy", batch_size=10)
+            self.assertEqual(set(prep.butler.query_datasets("calibrate_log")), set(log_refs))
+            for ref in log_refs:
+                self.assertIsInstance(prep.butler.get(ref), ButlerLogRecords)
 
     def test_bad_metadata_readable(self) -> None:
         """Test that consolidated metadata accidentally written with floats
