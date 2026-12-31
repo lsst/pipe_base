@@ -47,6 +47,8 @@ from typing import TYPE_CHECKING, cast
 # -----------------------------
 #  Imports for other modules --
 # -----------------------------
+import yaml
+
 from lsst.daf.butler import DataCoordinate, DimensionUniverse, Registry
 from lsst.resources import ResourcePath, ResourcePathExpression
 from lsst.utils import doImportType
@@ -798,7 +800,8 @@ class Pipeline:
 
     def _addConfigImpl(self, label: str, newConfig: pipelineIR.ConfigIR) -> None:
         if label == "parameters":
-            self._pipelineIR.parameters.mapping.update(newConfig.rest)
+            for key, value in newConfig.rest.items():
+                self._pipelineIR.parameters.mapping[key] = self._parse_parameter(key, value)
             if newConfig.file:
                 raise ValueError("Setting parameters section with config file is not supported")
             if newConfig.python:
@@ -807,6 +810,35 @@ class Pipeline:
         if label not in self._pipelineIR.tasks:
             raise LookupError(f"There are no tasks labeled '{label}' in the pipeline")
         self._pipelineIR.tasks[label].add_or_update_config(newConfig)
+
+    def _parse_parameter(self, key: str, value: object) -> object:
+        """Convert a parameter that is given as a string, e.g. on the command
+        line, to the type of its value in the pipeline.
+
+        A string stays a string if the value in the pipeline is one, because
+        one like "20250101" may be meant as such, if that value is null, so
+        that its type is not known, or if a number is expected and the string
+        is none.
+        """
+        current = self._pipelineIR.parameters.mapping.get(key)
+        if not isinstance(value, str) or current is None or isinstance(current, str):
+            return value
+        if isinstance(current, int | float) and not isinstance(current, bool):
+            # The rules of YAML do not fit here: 1e-5 is a string for them and
+            # 12:30:00 a number.
+            for number_type in (int, float):
+                try:
+                    return number_type(value)
+                except ValueError:
+                    pass
+            return None if value == "null" else value
+        try:
+            parsed = yaml.safe_load(value)
+        except yaml.YAMLError as err:
+            raise ValueError(f"Value {value!r} of pipeline parameter {key!r} is not valid YAML.") from err
+        if isinstance(current, bool) and not isinstance(parsed, bool):
+            raise ValueError(f"Pipeline parameter {key!r} must be true or false, not {value!r}.")
+        return parsed
 
     def write_to_uri(self, uri: ResourcePathExpression) -> None:
         """Write the pipeline to a file or directory.
