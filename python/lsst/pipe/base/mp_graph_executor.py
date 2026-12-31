@@ -228,6 +228,8 @@ class _Job:
         # with exception-specific exit code.
         try:
             _, report = quantumExecutor.execute(task_node, quantum, quantum_id=quantum_id)
+            if report is None:
+                report = QuantumReport(quantumId=quantum_id, dataId=quantum.dataId, taskLabel=task_node.label)
         except RepeatableQuantumError as exc:
             report = QuantumReport.from_exception(
                 quantumId=quantum_id,
@@ -329,6 +331,10 @@ class _Job:
                 dataId=self.quantum.dataId,
                 taskLabel=self.task_node.label,
             )
+            if exitcode == 0:
+                # The task or a library that it calls ended the process, so
+                # the quantum executor did not return.
+                report.status = ExecutionStatus.FAILURE
         if self.terminated:
             # Means it was killed, assume it's due to timeout
             report.status = ExecutionStatus.TIMEOUT
@@ -352,7 +358,7 @@ class _Job:
         elif exitcode > 0:
             msg = f"Task {self} failed, exit code={exitcode}"
         else:
-            msg = ""
+            msg = f"Task {self} failed, its process ended before the task was finished"
         return msg
 
     def __str__(self) -> str:
@@ -697,6 +703,10 @@ class MPGraphExecutor(QuantumGraphExecutor):
                         _LOG.fatal(exc, exc_info=True)
                         fail_exit_code = exc.EXIT_CODE
                         raise
+                    except SystemExit as exc:
+                        # A task must not end the process, as other quanta may
+                        # still have to run.
+                        raise RuntimeError(f"Task called sys.exit({exc.code!r}).") from exc
                 except Exception as exc:
                     quantum_report = QuantumReport.from_exception(
                         exception=exc,
@@ -826,7 +836,7 @@ class MPGraphExecutor(QuantumGraphExecutor):
                     exitcode = job.process.exitcode
                     quantum_report = job.report()
                     report.quantaReports.append(quantum_report)
-                    if exitcode == 0:
+                    if exitcode == 0 and quantum_report.status is not ExecutionStatus.FAILURE:
                         jobs.setJobState(job, JobState.FINISHED)
                         job.cleanup()
                         _LOG.debug("success: %s took %.3f seconds", job, time.time() - job.started)

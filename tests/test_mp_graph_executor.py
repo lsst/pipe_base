@@ -67,6 +67,15 @@ class NoMultiprocessingTask(DynamicTestPipelineTask):
     canMultiprocess = False
 
 
+class ExitingTask(DynamicTestPipelineTask):
+    """A test pipeline task that ends its process for one of the detectors."""
+
+    def runQuantum(self, butlerQC, inputRefs, outputRefs) -> None:  # type: ignore[no-untyped-def]
+        if butlerQC.quantum.dataId["detector"] == 2:
+            sys.exit(0)
+        super().runQuantum(butlerQC, inputRefs, outputRefs)
+
+
 def _count_status(report: Report, status: ExecutionStatus) -> int:
     """Count number of quanta with a given status."""
     return len([qrep for qrep in report.quantaReports if qrep.status is status])
@@ -407,6 +416,25 @@ class MPGraphExecutorTestCase(unittest.TestCase):
         self.assertEqual(_count_status(report, ExecutionStatus.SUCCESS), 3)
         self.assertTrue(any(qrep.exitCode == -signal.SIGILL for qrep in report.quantaReports))
         self.assertTrue(all(qrep.exceptionInfo is None for qrep in report.quantaReports))
+
+    def test_mpexec_exit(self) -> None:
+        """A task that calls `sys.exit` with code 0 has failed."""
+        for num_proc in (1, 2):
+            with self.subTest(num_proc=num_proc):
+                helper = InMemoryRepo("base.yaml")
+                self.enterContext(helper)
+                helper.add_task("a", task_class=ExitingTask, dimensions=["detector"])
+                helper.add_task("b", dimensions=["detector"])  # depends on 'a', for the same detector.
+                qg = helper.make_quantum_graph()
+                qexec, _ = helper.make_single_quantum_executor()
+                mpexec = MPGraphExecutor(num_proc=num_proc, timeout=100, quantum_executor=qexec)
+                with self.assertRaisesRegex(MPGraphExecutorError, "One or more tasks failed"):
+                    mpexec.execute(qg)  # type: ignore[arg-type]
+                report = mpexec.getReport()
+                self.assertEqual(report.status, ExecutionStatus.FAILURE)
+                self.assertEqual(_count_status(report, ExecutionStatus.FAILURE), 1)
+                self.assertEqual(_count_status(report, ExecutionStatus.SUCCESS), 6)
+                self.assertEqual(_count_status(report, ExecutionStatus.SKIPPED), 1)
 
     def test_mpexec_crash_failfast(self) -> None:
         """Check task crash due to signal with --fail-fast."""
