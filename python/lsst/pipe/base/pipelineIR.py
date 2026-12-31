@@ -724,6 +724,10 @@ class PipelineIR:
         temp_steps: dict[str, StepIR] = {}
         for declaration in loaded_steps:
             new_step = StepIR(**declaration)
+            if not isinstance(new_step.dimensions, list):
+                raise ValueError(
+                    f"The dimensions of step {new_step.label} must be a list, not {new_step.dimensions!r}."
+                )
             existing = temp_steps.setdefault(new_step.label, new_step)
             if existing is not new_step:
                 raise ValueError(f"Step {existing.label} was declared twice.")

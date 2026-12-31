@@ -565,6 +565,22 @@ class PipelineIRTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             pipeline = PipelineIR.from_string(pipeline_str)
 
+        # Test that the dimensions of a step must be a list
+        pipeline_str = textwrap.dedent(
+            """
+        description: Test Pipeline
+        tasks:
+            modA: "test.moduleA"
+        subsets:
+            sub1: [modA]
+        steps:
+            - label: sub1
+              dimensions: visit, detector
+        """
+        )
+        with self.assertRaisesRegex(ValueError, "sub1 must be a list"):
+            PipelineIR.from_string(pipeline_str)
+
     def testReadParameters(self):
         # verify that parameters section are read in from a pipeline
         pipeline_str = textwrap.dedent(
