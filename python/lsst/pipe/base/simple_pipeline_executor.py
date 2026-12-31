@@ -538,19 +538,26 @@ class SimplePipelineExecutor:
         for name, dataset_type_node in pipeline_graph.iter_overall_inputs():
             assert dataset_type_node is not None, "PipelineGraph should be resolved."
             to_tag_for_type = to_tag_by_type.setdefault(name, {})
-            for task_node in pipeline_graph.consumers_of(name):
-                for quantum in self.predicted.build_execution_quanta(task_label=task_node.label).values():
-                    for ref in quantum.inputs[name]:
-                        ref = dataset_type_node.generalize_ref(ref)
-                        refs.add(ref)
-                        if to_tag_for_type.setdefault(ref.dataId, ref) != ref:
-                            # There is already a dataset with the same data ID
-                            # and dataset type, but a different UUID/run.  This
-                            # can only happen for calibrations found in
-                            # calibration collections, and for now we have no
-                            # choice but to leave them out of the TAGGED inputs
-                            # collection in the local butler.
-                            to_tag_for_type[ref.dataId] = None
+            input_refs: list[DatasetRef] = []
+            for edge in pipeline_graph.consuming_edges_of(name):
+                if edge.is_init:
+                    input_refs.append(self.predicted.get_init_inputs(edge.task_label)[edge.connection_name])
+                else:
+                    for quantum in self.predicted.build_execution_quanta(task_label=edge.task_label).values():
+                        # The quantum has the name seen by the task, which can
+                        # be that of a component.
+                        input_refs.extend(quantum.inputs[edge.dataset_type_name])
+            for ref in input_refs:
+                ref = dataset_type_node.generalize_ref(ref)
+                refs.add(ref)
+                if to_tag_for_type.setdefault(ref.dataId, ref) != ref:
+                    # There is already a dataset with the same data ID and
+                    # dataset type, but a different UUID/run.  This can only
+                    # happen for calibrations found in calibration
+                    # collections, and for now we have no choice but to leave
+                    # them out of the TAGGED inputs collection in the local
+                    # butler.
+                    to_tag_for_type[ref.dataId] = None
 
         out_butler.transfer_from(
             self.butler,
