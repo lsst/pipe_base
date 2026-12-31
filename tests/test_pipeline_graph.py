@@ -1109,6 +1109,15 @@ class PipelineGraphTestCase(unittest.TestCase):
         self.assertFalse(self.graph.dataset_types.is_resolved("schema"))
         self.assertFalse(self.graph.dataset_types.is_resolved("intermediate_1"))
 
+    def test_reconfigure_init_input(self) -> None:
+        """Test that PipelineGraph.reconfigure notices a changed init-input."""
+        self.b_config.init_inputs["in_schema"].dataset_type_name = "other_schema"
+        with self.assertRaises(EdgesChangedError):
+            self.graph.reconfigure_tasks(b=self.b_config, check_edges_unchanged=True)
+        self.graph.reconfigure_tasks(b=self.b_config)
+        self.assertEqual([node.label for node in self.graph.consumers_of("other_schema")], ["b"])
+        self.assertEqual(self.graph.consumers_of("schema"), [])
+
     def test_reconfigure(self) -> None:
         """Tests for PipelineGraph.reconfigure."""
         original = self.graph.copy()
