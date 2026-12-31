@@ -1040,6 +1040,28 @@ class AggregatorTestCase(unittest.TestCase):
                     self.assertEqual(qinfo["attempts"][-1].previous_process_quanta, expected)
                     expected.append(quantum_id)
 
+    def test_from_args_partial(self) -> None:
+        """Test reading only some quanta and datasets from a file and from an
+        ingested graph.
+        """
+        with self.make_test_repo() as prep:
+            for _ in self.iter_graph_execution(
+                prep.butler_path, prep.predicted, raise_on_partial_outputs=False
+            ):
+                pass
+            aggregate_graph(prep.predicted_path, prep.butler_path, prep.config)
+            ingest_graph(prep.butler_path, prep.config.output_path, transfer="copy", batch_size=10)
+            quanta = list(prep.predicted.quanta_by_task["resample"].values())[:2]
+            datasets = list(prep.predicted.datasets_by_type["coadd"].values())[:3]
+            for args in (
+                (cast(str, prep.config.output_path),),
+                (prep.butler_path, prep.predicted.header.output_run),
+            ):
+                with ProvenanceQuantumGraph.from_args(*args, quanta=quanta, datasets=datasets) as (prov, _):
+                    self.assertCountEqual(prov.quanta_by_task["resample"].values(), quanta)
+                    self.assertFalse(prov.quanta_by_task["coadd"])
+                    self.assertCountEqual(prov.datasets_by_type["coadd"].values(), datasets)
+
     def test_promise_ingest_graph(self) -> None:
         """Test running with promise_ingest_graph=True."""
         with self.make_test_repo() as prep:

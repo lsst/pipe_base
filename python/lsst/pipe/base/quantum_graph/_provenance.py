@@ -1204,11 +1204,11 @@ class ProvenanceQuantumGraph(BaseQuantumGraph):
             with exit_stack:
                 if quanta is None:
                     reader.read_quanta()
-                elif not quanta:
+                else:
                     reader.read_quanta(quanta)
                 if datasets is None:
                     reader.read_datasets()
-                elif not datasets:
+                else:
                     reader.read_datasets(datasets)
                 yield reader.graph, None
 
