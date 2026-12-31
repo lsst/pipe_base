@@ -106,6 +106,7 @@ class _Job:
         self._state = JobState.PENDING
         self.started: float = 0.0
         self._rcv_conn: multiprocessing.connection.Connection | None = None
+        self._received: QuantumReport | None = None
         self._terminated = False
 
     @property
@@ -294,16 +295,30 @@ class _Job:
             self.process = None
             self._rcv_conn = None
 
+    def receive_report(self) -> None:
+        """Read the task report if the process has started to send it.
+
+        A process that sends a report larger than the buffer of the pipe can
+        not finish before the report is read, so this has to be called
+        regularly while the process is running.
+        """
+        if self._received is None and self._rcv_conn is not None and self._rcv_conn.poll():
+            try:
+                self._received = self._rcv_conn.recv()
+            except Exception:
+                # The process ended without a complete report.
+                _LOG.debug("no report from task %s", self)
+
     def report(self) -> QuantumReport:
         """Return task report, should be called after process finishes and
         before cleanup().
         """
         assert self.process is not None, "Process must be started"
-        assert self._rcv_conn is not None, "Process must be started"
-        try:
-            report = self._rcv_conn.recv()
+        self.receive_report()
+        if self._received is not None:
+            report = self._received
             report.exitCode = self.process.exitcode
-        except Exception:
+        else:
             # Likely due to the process killed, but there may be other reasons.
             # Exit code should not be None, this is to keep mypy happy.
             exitcode = self.process.exitcode if self.process.exitcode is not None else -1
@@ -804,6 +819,7 @@ class MPGraphExecutor(QuantumGraphExecutor):
                 job = jobs.jobs[quantum_id]
                 assert job.process is not None, "Process cannot be None"
                 blocked: list[_Job] = []
+                job.receive_report()
                 if not job.process.is_alive():
                     _LOG.debug("finished: %s", job)
                     # finished

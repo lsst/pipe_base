@@ -50,6 +50,7 @@ from lsst.pipe.base.tests.mocks import (
     DynamicTestPipelineTaskConfig,
     InMemoryRepo,
 )
+from lsst.utils.introspection import get_full_type_name
 
 logging.basicConfig(level=logging.DEBUG)
 
@@ -69,6 +70,13 @@ class NoMultiprocessingTask(DynamicTestPipelineTask):
 def _count_status(report: Report, status: ExecutionStatus) -> int:
     """Count number of quanta with a given status."""
     return len([qrep for qrep in report.quantaReports if qrep.status is status])
+
+
+class LongMessageError(RuntimeError):
+    """An exception whose message does not fit into the buffer of a pipe."""
+
+    def __init__(self, message: str):
+        super().__init__(message + "x" * 1_000_000)
 
 
 class MPGraphExecutorTestCase(unittest.TestCase):
@@ -259,6 +267,30 @@ class MPGraphExecutorTestCase(unittest.TestCase):
         self.assertEqual(_count_status(report, ExecutionStatus.SUCCESS), 3)
         self.assertTrue(any(qrep.exitCode is not None and qrep.exitCode > 0 for qrep in report.quantaReports))
         self.assertTrue(any(qrep.exceptionInfo is not None for qrep in report.quantaReports))
+
+    def test_mpexec_failure_long_message(self) -> None:
+        """A report larger than the buffer of the pipe must not block the
+        process that sends it.
+        """
+        helper = InMemoryRepo("base.yaml")
+        self.enterContext(helper)
+        helper.add_task(
+            config=DynamicTestPipelineTaskConfig(
+                fail_condition="detector=2", fail_exception=get_full_type_name(LongMessageError)
+            ),
+            dimensions=["detector"],
+        )
+        qg = helper.make_quantum_graph()
+        qexec, _ = helper.make_single_quantum_executor()
+        mpexec = MPGraphExecutor(num_proc=2, timeout=30, quantum_executor=qexec)
+        with self.assertRaisesRegex(MPGraphExecutorError, "One or more tasks failed"):
+            mpexec.execute(qg)  # type: ignore[arg-type]
+        report = mpexec.getReport()
+        self.assertEqual(_count_status(report, ExecutionStatus.TIMEOUT), 0)
+        self.assertEqual(_count_status(report, ExecutionStatus.SUCCESS), 3)
+        [failed] = [qrep for qrep in report.quantaReports if qrep.status is ExecutionStatus.FAILURE]
+        assert failed.exceptionInfo is not None
+        self.assertGreater(len(failed.exceptionInfo.message), 1_000_000)
 
     def test_mpexec_failure_dep(self) -> None:
         """Failure in one task should skip dependents."""
