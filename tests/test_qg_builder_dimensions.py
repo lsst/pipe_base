@@ -27,6 +27,7 @@
 
 import logging
 import unittest
+import unittest.mock
 
 import astropy.table
 import astropy.time
@@ -34,6 +35,7 @@ import astropy.units as u
 
 import lsst.utils.tests
 from lsst.daf.butler import Butler, CollectionType, DataCoordinate, DatasetType, Timespan
+from lsst.daf.butler.queries import Query
 from lsst.daf.butler.tests.utils import create_populated_sqlite_registry
 from lsst.pipe.base import PipelineGraph
 from lsst.pipe.base.all_dimensions_quantum_graph_builder import (
@@ -114,6 +116,40 @@ class AllDimensionsQuantumGraphBuilderTestCase(unittest.TestCase):
         qg = builder.finish(attach_datastore_records=False).assemble()
         quanta = qg.quanta_by_task["t1"]
         self.assertEqual(len(quanta), 8)  # 2 visits x 4 detectors
+
+    def test_dataset_constraint_order(self) -> None:
+        """Test that the dataset types of the constraint are joined in a fixed
+        order, with those last that have a dimension few others have, because
+        the time of the query can depend on it.
+        """
+        config = DynamicTestPipelineTaskConfig()
+        config.dimensions = ["visit", "detector"]
+        names = [f"d{i}" for i in range(8)]
+        for name in names:
+            config.inputs[name] = DynamicConnectionConfig(
+                dataset_type_name=name, dimensions=["visit", "detector"]
+            )
+        config.inputs["a"] = DynamicConnectionConfig(
+            dataset_type_name="a", dimensions=["exposure", "detector"], multiple=True
+        )
+        config.inputs["b"] = DynamicConnectionConfig(dataset_type_name="b", dimensions=["visit"])
+        names = ["b", *names, "a"]
+        pipeline_graph = PipelineGraph(universe=self.butler.dimensions)
+        pipeline_graph.add_task("t1", DynamicTestPipelineTask, config=config)
+        pipeline_graph.resolve(self.butler.registry)
+        self._insert_overall_inputs(pipeline_graph)
+        builder = AllDimensionsQuantumGraphBuilder(
+            pipeline_graph,
+            self.butler,
+            input_collections=["c1"],
+            output_run="c2",
+        )
+        with unittest.mock.patch.object(
+            Query, "join_dataset_search", autospec=True, side_effect=Query.join_dataset_search
+        ) as join:
+            builder.finish(attach_datastore_records=False)
+        joined = [call.args[1] for call in join.call_args_list if isinstance(call.args[1], str)]
+        self.assertEqual(joined[: len(names)], names)
 
     def test_temporal_bounds_connections(self) -> None:
         """Test that a calibration is found for the whole timespan of a
