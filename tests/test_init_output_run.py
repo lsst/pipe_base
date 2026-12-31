@@ -387,6 +387,23 @@ class InitOutputRunTestCase(unittest.TestCase):
             self.assertEqual(butler.get("a_config", collections="run3"), a_config)
             self.assertEqual(butler.get("b_config", collections="run3"), b_config)
 
+    def test_packages_of_earlier_run(self) -> None:
+        """Test that each run gets its own package versions, also if the butler
+        finds those of an earlier run.
+        """
+        a_config = DynamicTestPipelineTaskConfig()
+        a_config.inputs["i"] = DynamicConnectionConfig(dataset_type_name="input_runtime")
+        a_config.outputs["o"] = DynamicConnectionConfig(dataset_type_name="output_runtime")
+        pipeline_graph = PipelineGraph()
+        pipeline_graph.add_task("a", DynamicTestPipelineTask, a_config)
+        with self.prep_butler(pipeline_graph) as butler:
+            pipeline_graph.init_output_run(butler.clone(run="run1", collections=["run1"]))
+            ref1 = butler.find_dataset(pipeline_graph.packages_dataset_type, collections="run1")
+            pipeline_graph.init_output_run(butler.clone(run="run2", collections=["run2", "run1"]))
+            ref2 = butler.find_dataset(pipeline_graph.packages_dataset_type, collections="run2")
+            self.assertIsNotNone(ref2)
+            self.assertNotEqual(ref1, ref2)
+
     def test_optional_input_unregistered(self) -> None:
         """Test that an optional input dataset type that is not registered is
         not considered an error.
