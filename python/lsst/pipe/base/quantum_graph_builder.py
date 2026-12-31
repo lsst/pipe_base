@@ -1441,7 +1441,8 @@ class QuantumGraphBuilder(ABC):
         ----------
         skeleton : `quantum_graph_skeleton.QuantumGraphSkeleton`
             Temporary data structure used by the builder to represent the
-            graph.
+            graph.  It is emptied by this method, so that it does not need
+            memory at the same time as the complete components.
         output : `str` or `None`, optional
             Output `~lsst.daf.butler.CollectionType.CHAINED` collection that
             combines the input and output collections.
@@ -1536,6 +1537,8 @@ class QuantumGraphBuilder(ABC):
                     },
                 )
                 components.quantum_datasets[quantum_datasets.quantum_id] = quantum_datasets
+                skeleton[quantum_key].clear()
+        skeleton.clear()
         self.log.verbose("Building the thin summary graph.")
         components.set_thin_graph()
         components.set_header_counts()
@@ -1585,10 +1588,15 @@ class QuantumGraphBuilder(ABC):
                 # (probably an init-input), which would also be predecessor to
                 # a quantum node, but should be handled separately.
                 continue
-            ref = skeleton.get_dataset_ref(dataset_key)
-            assert ref is not None, "DatasetRefs should have already been added to skeleton."
+            # All quanta that use a dataset share its model, which is kept in
+            # the state of the dataset node.
+            state = skeleton[dataset_key]
+            if (model := state.get("model")) is None:
+                ref = skeleton.get_dataset_ref(dataset_key)
+                assert ref is not None, "DatasetRefs should have already been added to skeleton."
+                model = state["model"] = PredictedDatasetModel.from_dataset_ref(ref)
             for connection_name in connection_names:
-                result[connection_name].append(PredictedDatasetModel.from_dataset_ref(ref))
+                result[connection_name].append(model)
         for refs in result.values():
             refs.sort(key=operator.attrgetter("data_coordinate"))
         return result

@@ -549,6 +549,19 @@ class PredictedQuantumGraphTestCase(unittest.TestCase):
             )
             self.check_partial_read(narrow_qg, quanta)
 
+    def test_shared_datasets(self) -> None:
+        """Test that all quanta that use a dataset share its model."""
+        components = self.builder.finish(attach_datastore_records=False)
+        models: dict[uuid.UUID, set[int]] = {}
+        n_edges = 0
+        for quantum in components.quantum_datasets.values():
+            for datasets in itertools.chain(quantum.inputs.values(), quantum.outputs.values()):
+                for dataset in datasets:
+                    models.setdefault(dataset.dataset_id, set()).add(id(dataset))
+                    n_edges += 1
+        self.assertGreater(n_edges, len(models))
+        self.assertEqual({len(ids) for ids in models.values()}, {1})
+
     def test_damaged_file(self) -> None:
         """Test that a changed bit in the block of a quantum is noticed, also
         when only that quantum is read.
