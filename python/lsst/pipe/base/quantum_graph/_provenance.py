@@ -2126,11 +2126,21 @@ class ProvenanceQuantumGraphWriter:
             Task metadata.
         logs : `lsst.daf.butler.logging.ButlerLogRecords` or `None`
             Task logs.
+
+        Notes
+        -----
+        If execution failed before the task ran, there is no record of the
+        datasets it wrote, and all outputs without information about their
+        existence are considered not produced.
         """
         predicted_quantum = self._predicted_quanta[quantum_id]
         provenance_models = ProvenanceQuantumScanModels.from_metadata_and_logs(
             predicted_quantum, metadata, logs, incomplete=False
         )
+        last_attempt = provenance_models.attempts[-1]
+        if last_attempt.status is QuantumAttemptStatus.FAILED and last_attempt.exception is not None:
+            for predicted_output in itertools.chain.from_iterable(predicted_quantum.outputs.values()):
+                provenance_models.output_existence.setdefault(predicted_output.dataset_id, False)
         scan_data = provenance_models.to_scan_data(predicted_quantum, compressor=self.compressor)
         self.write_scan_data(scan_data)
 
