@@ -638,7 +638,8 @@ class Pipeline:
         self._pipelineIR.labeled_subsets[label] = pipelineIR.LabeledSubset(label, taskLabels, description)
 
     def removeLabeledSubset(self, label: str) -> None:
-        """Remove a labeled subset from the `Pipeline`.
+        """Remove a labeled subset from the `Pipeline`, and the step of that
+        name if there is one.
 
         Parameters
         ----------
@@ -653,6 +654,7 @@ class Pipeline:
         if label not in self._pipelineIR.labeled_subsets.keys():
             raise ValueError(f"Subset label {label} was not found in the pipeline")
         self._pipelineIR.labeled_subsets.pop(label)
+        self._pipelineIR.steps = [step for step in self._pipelineIR.steps if step.label != label]
 
     def addInstrument(self, instrument: Instrument | str) -> None:
         """Add an instrument to the pipeline, or replace an instrument that is
@@ -737,7 +739,7 @@ class Pipeline:
         self._pipelineIR.tasks[label] = pipelineIR.TaskIR(label, taskName)
 
     def removeTask(self, label: str) -> None:
-        """Remove a task from the pipeline.
+        """Remove a task from the pipeline and from all of its labeled subsets.
 
         Parameters
         ----------
@@ -750,6 +752,8 @@ class Pipeline:
             If no task with that label exists in the pipeline.
         """
         self._pipelineIR.tasks.pop(label)
+        for labeled_subset in self._pipelineIR.labeled_subsets.values():
+            labeled_subset.subset.discard(label)
 
     def addConfigOverride(self, label: str, key: str, value: object) -> None:
         """Apply single config override.

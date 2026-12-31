@@ -578,6 +578,10 @@ class StepIR:
     dimensions: list[str]
     """The dimensions to use when sharding this step."""
 
+    def to_primitives(self) -> dict[str, Any]:
+        """Convert to a representation used in yaml serialization."""
+        return {"label": self.label, "dimensions": list(self.dimensions)}
+
 
 class PipelineIR:
     """Intermediate representation of a pipeline definition.
@@ -1098,6 +1102,8 @@ class PipelineIR:
             accumulate["contracts"] = contracts_list
         if self.labeled_subsets:
             accumulate["subsets"] = {k: v.to_primitives() for k, v in self.labeled_subsets.items()}
+        if self.steps:
+            accumulate["steps"] = [step.to_primitives() for step in self.steps]
         return accumulate
 
     def __str__(self) -> str:
@@ -1116,7 +1122,7 @@ class PipelineIR:
         return (
             all(
                 getattr(self, attr) == getattr(other, attr)
-                for attr in ("tasks", "instrument", "labeled_subsets", "parameters")
+                for attr in ("tasks", "instrument", "labeled_subsets", "parameters", "steps")
             )
             and len(self.contracts) == len(other.contracts)
             and all(c in self.contracts for c in other.contracts)

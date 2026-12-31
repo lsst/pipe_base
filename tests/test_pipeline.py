@@ -204,6 +204,27 @@ class PipelineTestCase(unittest.TestCase):
         pipeline = Pipeline.fromString(pipeline_str)
         pipeline_graph = pipeline.to_graph()
         self.assertEqual(list(pipeline_graph.steps), ["step1"])
+        # Steps are kept when the pipeline is written.
+        roundtripped = Pipeline.fromString(str(pipeline))
+        self.assertEqual(roundtripped, pipeline)
+        self.assertEqual(list(roundtripped.to_graph().steps), ["step1"])
+        without_steps = Pipeline.fromString(pipeline_str.partition("steps:")[0])
+        self.assertNotEqual(without_steps._pipelineIR, pipeline._pipelineIR)
+
+        # A step without its subset could not be read again.
+        pipeline.removeLabeledSubset("step1")
+        self.assertEqual(Pipeline.fromString(str(pipeline)), pipeline)
+        self.assertEqual(list(pipeline.to_graph().steps), [])
+
+    def test_remove_task_in_subset(self) -> None:
+        """Test that a pipeline can be written and read after a task that is in
+        a labeled subset has been removed.
+        """
+        pipeline = makeSimplePipeline(2)
+        pipeline.addLabeledSubset("both", "Both tasks.", {"task0", "task1"})
+        pipeline.removeTask("task1")
+        self.assertEqual(pipeline.subsets["both"], {"task0"})
+        self.assertEqual(Pipeline.fromString(str(pipeline)), pipeline)
 
     def test_excluded_steps(self) -> None:
         """Test that a step that is modified on import to contain no tasks is
