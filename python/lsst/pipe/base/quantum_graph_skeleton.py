@@ -840,13 +840,17 @@ class QuantumGraphSkeleton:
             lambda: defaultdict(list)
         )
         extractor = DimensionDataExtractor.from_dimension_group(dimensions)
+        # Many nodes share a data ID object, whose records are needed only
+        # once.
+        expanded: dict[int, DataCoordinate] = {}
         data_id: DataCoordinate | None
         for node_key in self:
             if data_id := self[node_key].get("data_id"):
                 if data_id.hasRecords():
-                    extractor.update([data_id])
+                    expanded[id(data_id)] = data_id
                 else:
                     data_ids_to_expand[data_id.dimensions][data_id].append(node_key)
+        extractor.update(expanded.values())
         # Add records we extracted from data IDs that were already expanded, in
         # case other nodes want them.
         for record_set in extractor.records.values():
