@@ -29,9 +29,11 @@ import logging
 import unittest
 
 import astropy.table
+import astropy.time
+import astropy.units as u
 
 import lsst.utils.tests
-from lsst.daf.butler import Butler, DataCoordinate
+from lsst.daf.butler import Butler, CollectionType, DataCoordinate, DatasetType, Timespan
 from lsst.daf.butler.tests.utils import create_populated_sqlite_registry
 from lsst.pipe.base import PipelineGraph
 from lsst.pipe.base.all_dimensions_quantum_graph_builder import (
@@ -43,10 +45,28 @@ from lsst.pipe.base.tests.mocks import (
     DynamicTestPipelineTask,
     DynamicTestPipelineTaskConfig,
 )
+from lsst.pipe.base.tests.mocks._pipeline_task import DynamicTestPipelineTaskConnections
 from lsst.resources import ResourcePath
 from lsst.sphgeom import RangeSet
 
 _LOG = logging.getLogger(__name__)
+
+
+class TemporalBoundsConnections(DynamicTestPipelineTaskConnections, dimensions=()):
+    """Connections of a task whose quanta last as long as their images."""
+
+    def getTemporalBoundsConnections(self):
+        return ["image"]
+
+
+class TemporalBoundsConfig(DynamicTestPipelineTaskConfig, pipelineConnections=TemporalBoundsConnections):
+    """Configuration for `TemporalBoundsTask`."""
+
+
+class TemporalBoundsTask(DynamicTestPipelineTask):
+    """A task whose quanta last as long as their images."""
+
+    ConfigClass = TemporalBoundsConfig
 
 
 class AllDimensionsQuantumGraphBuilderTestCase(unittest.TestCase):
@@ -94,6 +114,91 @@ class AllDimensionsQuantumGraphBuilderTestCase(unittest.TestCase):
         qg = builder.finish(attach_datastore_records=False).assemble()
         quanta = qg.quanta_by_task["t1"]
         self.assertEqual(len(quanta), 8)  # 2 visits x 4 detectors
+
+    def test_temporal_bounds_connections(self) -> None:
+        """Test that a calibration is found for the whole timespan of a
+        quantum that includes those of its images.
+        """
+        registry = self.butler.registry
+        with self.butler.query() as query:
+            (visit,) = query.dimension_records("visit").where(instrument="Cam1", visit=1)
+            (vdr,) = query.dimension_records("visit_detector_region").where(
+                instrument="Cam1", visit=1, detector=1
+            )
+        # A visit with two exposures, and a record that has the timespan of the
+        # first one.
+        start = astropy.time.Time("2026-01-01T00:00:00", scale="tai", format="isot")
+        timespans = [Timespan(start + i * u.min, start + (i + 0.5) * u.min) for i in range(2)]
+        registry.insertDimensionData("group", *[{"instrument": "Cam1", "name": str(i)} for i in range(2)])
+        registry.insertDimensionData(
+            "exposure",
+            *[
+                {
+                    "instrument": "Cam1",
+                    "id": 100 + i,
+                    "obs_id": f"e{i}",
+                    "physical_filter": visit.physical_filter,
+                    "group": str(i),
+                    "day_obs": visit.day_obs,
+                    "timespan": timespan,
+                }
+                for i, timespan in enumerate(timespans)
+            ],
+        )
+        registry.insertDimensionData(
+            "visit", visit.toDict() | {"id": 10, "name": "10", "timespan": timespans[0]}
+        )
+        registry.insertDimensionData(
+            "visit_definition", *[{"instrument": "Cam1", "visit": 10, "exposure": 100 + i} for i in range(2)]
+        )
+        registry.insertDimensionData(
+            "visit_detector_region",
+            {"instrument": "Cam1", "visit": 10, "detector": 1, "region": vdr.region},
+        )
+        # A bias that is only valid for the second exposure.
+        image = DatasetType(
+            "image", ["exposure", "detector"], "_mock_StructuredDataDict", universe=self.butler.dimensions
+        )
+        bias = DatasetType(
+            "bias_t",
+            ["instrument", "detector"],
+            "_mock_StructuredDataDict",
+            universe=self.butler.dimensions,
+            isCalibration=True,
+        )
+        registry.registerDatasetType(image)
+        registry.registerDatasetType(bias)
+        self.butler.collections.register("in")
+        self.butler.collections.register("calib_run")
+        self.butler.collections.register("calib", CollectionType.CALIBRATION)
+        registry.insertDatasets(
+            image, [{"instrument": "Cam1", "detector": 1, "exposure": 100 + i} for i in range(2)], run="in"
+        )
+        refs = registry.insertDatasets(bias, [{"instrument": "Cam1", "detector": 1}], run="calib_run")
+        registry.certify("calib", refs, timespans[1])
+
+        config = TemporalBoundsConfig()
+        config.dimensions = ["visit", "detector"]
+        config.inputs["image"] = DynamicConnectionConfig(
+            dataset_type_name="image", dimensions=["exposure", "detector"], multiple=True
+        )
+        config.prerequisite_inputs["bias"] = DynamicConnectionConfig(
+            dataset_type_name="bias_t", dimensions=["instrument", "detector"], is_calibration=True, minimum=0
+        )
+        config.outputs["out"] = DynamicConnectionConfig(
+            dataset_type_name="out", dimensions=["visit", "detector"]
+        )
+        pipeline_graph = PipelineGraph(universe=self.butler.dimensions)
+        pipeline_graph.add_task("t1", TemporalBoundsTask, config=config)
+        components = AllDimensionsQuantumGraphBuilder(
+            pipeline_graph,
+            self.butler,
+            where="instrument = 'Cam1' AND visit = 10",
+            input_collections=["calib", "in"],
+            output_run="out_run",
+        ).finish(attach_datastore_records=False)
+        (quantum,) = components.quantum_datasets.values()
+        self.assertEqual([dataset.dataset_id for dataset in quantum.inputs["bias"]], [refs[0].id])
 
     def test_patch_to_hpx_to_global(self) -> None:
         """Test building a QG with patch inputs and a hierarchy of healpix
