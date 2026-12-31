@@ -39,6 +39,7 @@ __all__ = (
 
 import copy
 import enum
+import logging
 import os
 import re
 import warnings
@@ -51,6 +52,8 @@ import yaml
 
 from lsst.resources import ResourcePath, ResourcePathExpression
 from lsst.utils.introspection import find_outside_stacklevel
+
+_LOG = logging.getLogger(__name__)
 
 
 class PipelineSubsetCtrl(enum.Enum):
@@ -503,6 +506,15 @@ class ImportIR:
                 )
 
         tmp_pipeline = PipelineIR.from_uri(os.path.expandvars(self.location))
+        known_labels = tmp_pipeline.tasks.keys() | tmp_pipeline.labeled_subsets.keys()
+        for key, labels in (("include", self.include), ("exclude", self.exclude)):
+            if unknown_labels := set(labels or ()) - known_labels:
+                _LOG.warning(
+                    "Pipeline %s has no task or subset %s, which are in the %s list of its import.",
+                    self.location,
+                    sorted(unknown_labels),
+                    key,
+                )
         if self.instrument is not _Tags.KeepInstrument:
             tmp_pipeline.instrument = self.instrument
 

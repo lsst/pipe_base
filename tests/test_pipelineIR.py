@@ -181,6 +181,20 @@ class PipelineIRTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             PipelineIR.from_string(pipeline_str)
 
+        # Test that unknown labels in include and exclude are reported
+        for key in ("include", "exclude"):
+            pipeline_str = textwrap.dedent(
+                f"""
+            description: Test Pipeline
+            imports:
+                - location: $TESTDIR/pipelines/testPipeline1.yaml
+                  {key}: [modA, modX]
+            """
+            )
+            with self.subTest(key=key), self.assertLogs("lsst.pipe.base.pipelineIR", "WARNING") as cm:
+                PipelineIR.from_string(pipeline_str)
+            self.assertIn(f"['modX'], which are in the {key} list", cm.output[0])
+
         # Test that you can rename a task
         pipeline_str = textwrap.dedent(
             """
