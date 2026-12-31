@@ -1,0 +1,9 @@
+Fixed several problems in the recording of provenance:
+
+* Quanta that left neither a log nor metadata are reported as ``UNKNOWN`` instead of ``FAILED``, and no log dataset is registered for them.
+  ``UNKNOWN`` is now one of the default states of the provenance reports.
+* ``butler ingest-graph`` raises an exception if the output run already has a different provenance graph, instead of deleting logs and metadata that only the new graph has.
+* ``ProvenanceQuantumGraph.from_args`` reads the requested quanta and datasets if it is given a file.
+* A task whose constructor or input check fails no longer stops an execution that records provenance, and the exit codes of exceptions from constructors are kept.
+* Logs that are streamed to a file keep the information about earlier attempts and earlier quanta.
+* The report on a run that was extended by a second graph no longer fails with a ``KeyError``.

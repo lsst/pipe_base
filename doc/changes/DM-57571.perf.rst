@@ -1,0 +1,3 @@
+Sped up reads of single logs and metadata datasets from ingested provenance quantum graphs, and of single quanta from predicted quantum graphs, by searching address files without parsing each row.
+Sped up ``pipetask report`` for tasks with many quanta.
+Reduced the memory that ``butler aggregate-graph`` needs to write a provenance graph.
