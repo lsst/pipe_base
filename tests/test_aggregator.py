@@ -1436,6 +1436,34 @@ class AggregatorTestCase(unittest.TestCase):
                 data_id_table_dir="dir1",
             )
 
+    def test_ingest_second_graph(self) -> None:
+        """Test that a second, different provenance graph for the same run is
+        rejected without any changes, while the same graph is accepted.
+        """
+        with self.make_test_repo() as prep:
+            prep.config.promise_ingest_graph = True
+            for _ in self.iter_graph_execution(
+                prep.butler_path, prep.predicted, raise_on_partial_outputs=True
+            ):
+                pass
+            first = prep.config.output_path
+            second = os.path.join(prep.butler_path, "second.qg")
+            aggregate_graph(prep.predicted_path, prep.butler_path, prep.config)
+            for _ in self.iter_graph_execution(
+                prep.butler_path, prep.predicted, raise_on_partial_outputs=False, is_retry=True
+            ):
+                pass
+            prep.config.output_path = second
+            aggregate_graph(prep.predicted_path, prep.butler_path, prep.config)
+            ingest_graph(prep.butler_path, second, transfer="copy", batch_size=10)
+            log_refs = prep.butler.query_datasets("calibrate_log")
+            with self.assertRaisesRegex(RuntimeError, "already has a provenance graph"):
+                ingest_graph(prep.butler_path, first, transfer="copy", batch_size=10)
+            ingest_graph(prep.butler_path, second, transfer="copy", batch_size=10)
+            self.assertEqual(set(prep.butler.query_datasets("calibrate_log")), set(log_refs))
+            for ref in log_refs:
+                self.assertIsInstance(prep.butler.get(ref), ButlerLogRecords)
+
     def test_bad_metadata_readable(self) -> None:
         """Test that consolidated metadata accidentally written with floats
         transformed to JSON null are now readable.
