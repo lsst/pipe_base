@@ -4,3 +4,6 @@ Reduced the memory that ``butler aggregate-graph`` needs to write a provenance g
 Joined the dataset types that constrain the initial query of a quantum graph build in a fixed order, with those last that have a dimension few others have.
 The order changed from one process to the next, and most orders made the query extremely slow on PostgreSQL for steps with inputs for exposures and for visits.
 Reduced the time and the memory for building a quantum graph by freeing the graph skeleton early and sharing objects between edges and quanta.
+Imported and configured only the tasks of the quanta that a process reads from a quantum graph.
+This saves up to 5 seconds and 245 MB for each ``pipetask run-qbb``.
+Sped up the start of each ``pipetask`` command by importing ``mermaid`` only when an image is made.
